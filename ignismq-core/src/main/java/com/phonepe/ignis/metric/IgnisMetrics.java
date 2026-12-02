@@ -107,6 +107,7 @@ public final class IgnisMetrics {
     public static final String IGNORED = "ignored";
     public static final String MESSAGE = "message";
     public static final String EMPTY = "empty";
+    public static final String BUSY = "busy";
 
     /** Why a message left the main magazine for the sideline. A closed set, so meters are pre-resolved. */
     public static final String REASON_REJECTED = "rejected";

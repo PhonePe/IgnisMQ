@@ -16,6 +16,7 @@
 
 package com.phonepe.ignis;
 
+import com.phonepe.ignis.config.RegistryConfig;
 import com.aerospike.client.Bin;
 import com.aerospike.client.Key;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -75,7 +76,9 @@ class IgnisMQManagerTest extends AerospikeTestBase {
         metricRegistry = new SimpleMeterRegistry();
         ignisMQManager = new IgnisMQManager(
                 CLIENT_ID, createBaseStorage(), new ObjectMapper(), metricRegistry,
-                storageClient, mock(CuratorFramework.class), FARM_ID, null);
+                storageClient, mock(CuratorFramework.class), FARM_ID,
+                // Uncached: the refresh tests write the registry the way another instance would.
+                IgnisMQSettings.builder().registry(RegistryConfig.builder().cacheMs(0).build()).build());
         aerospikeQueueService = spy(createQueueService());
 
         Field f = IgnisMQManager.class.getDeclaredField("queueService");

@@ -25,14 +25,18 @@ import com.aerospike.client.query.Filter;
 import com.aerospike.client.query.IndexType;
 import com.aerospike.client.query.RecordSet;
 import com.aerospike.client.query.Statement;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
+import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.github.rholder.retry.*;
 import com.phonepe.ignis.config.BatchingConfig;
+import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.exception.ErrorCode;
 import com.phonepe.ignis.exception.IgnisMQException;
 import com.phonepe.ignis.entity.QueueEntity;
-import com.phonepe.aerospike.config.AerospikeConfiguration;
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
@@ -65,9 +69,14 @@ public final class AerospikeQueueService implements QueueService {
     private final String namespace;
     private final String setName;
     private final Retryer<Object> retryer;
+    /**
+     * Keyed by the active flag; Every write, even a failed one (
+     * a timed-out write may still have landed), patches just that queue in.
+     */
+    private final LoadingCache<Boolean, Map<String, QueueEntity>> queues;
 
     public AerospikeQueueService(final IAerospikeClient client,
-                                 final AerospikeConfiguration configuration,
+                                 final RegistryConfig config,
                                  final String namespace,
                                  final String clientId,
                                  final String farmId) {
@@ -76,10 +85,16 @@ public final class AerospikeQueueService implements QueueService {
         this.setName = getSetName(farmId, clientId);
         this.retryer = RetryerBuilder.newBuilder()
                 .retryIfExceptionOfType(AerospikeException.class)
-                .withStopStrategy(StopStrategies.stopAfterAttempt(configuration.getRetries()))
-                .withWaitStrategy(WaitStrategies.fixedWait(configuration.getSleepBetweenRetries(), TimeUnit.MILLISECONDS))
+                .withStopStrategy(StopStrategies.stopAfterAttempt(config.getMaxAttempts()))
+                .withWaitStrategy(WaitStrategies.randomWait(config.getRetryMinDelayMs(), TimeUnit.MILLISECONDS,
+                        config.getRetryMaxDelayMs(), TimeUnit.MILLISECONDS))
                 .withBlockStrategy(BlockStrategies.threadSleepStrategy())
                 .build();
+        this.queues = Caffeine.newBuilder()
+                // Counted from load only: a patch by a local write must not extend the listing's life.
+                .expireAfter(Expiry.<Boolean, Map<String, QueueEntity>>creating(
+                        (active, listing) -> Duration.ofMillis(config.getCacheMs())))
+                .build(this::queryQueues);
         createIndex(String.format("%s_%s", setName, ACTIVE_BIN), ACTIVE_BIN, IndexType.STRING);
     }
 
@@ -134,6 +149,8 @@ public final class AerospikeQueueService implements QueueService {
         } catch (Exception e) {
             log.error("Error storing queue record in AS", e);
             throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
+        } finally {
+            refreshCached(name);
         }
     }
 
@@ -149,6 +166,8 @@ public final class AerospikeQueueService implements QueueService {
         } catch (Exception e) {
             log.error("Error updating queue state in AS", e);
             throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
+        } finally {
+            refreshCached(name);
         }
     }
 
@@ -164,6 +183,8 @@ public final class AerospikeQueueService implements QueueService {
         } catch (Exception e) {
             log.error("Error updating concurrency in AS", e);
             throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
+        } finally {
+            refreshCached(name);
         }
     }
 
@@ -180,28 +201,18 @@ public final class AerospikeQueueService implements QueueService {
         } catch (Exception e) {
             log.error("Error updating concurrency in AS", e);
             throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
+        } finally {
+            refreshCached(name);
         }
     }
 
     @Override
     public Map<String, QueueEntity> getQueues(final boolean active) {
-        final Map<String, QueueEntity> activeQueuesMap = new HashMap<>();
-        final Statement statement = new Statement();
-        statement.setNamespace(namespace);
-        statement.setSetName(setName);
-        statement.setFilter(Filter.equal(ACTIVE_BIN, Boolean.toString(active)));
         try {
-            final RecordSet rs = (RecordSet) retryer.call(() ->
-                    client.query(client.getQueryPolicyDefault(), statement));
-            rs.iterator().forEachRemaining(keyRecord ->
-                    activeQueuesMap.put(
-                            ((String) keyRecord.key.userKey.getObject()),
-                            buildQueueEntity(keyRecord.record)
-                    )
-            );
-            return activeQueuesMap;
+            return new HashMap<>(queues.get(active));
+        } catch (IgnisMQException e) {
+            throw e;
         } catch (Exception e) {
-            log.error("Error getting queues from AS", e);
             throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
         }
     }
@@ -229,6 +240,53 @@ public final class AerospikeQueueService implements QueueService {
         } catch (Exception e) {
             log.error("Error updating sweep progress in AS", e);
             throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
+        } finally {
+            refreshCached(queueName);
+        }
+    }
+
+    private Map<String, QueueEntity> queryQueues(final boolean active) {
+        final Map<String, QueueEntity> activeQueuesMap = new HashMap<>();
+        final Statement statement = new Statement();
+        statement.setNamespace(namespace);
+        statement.setSetName(setName);
+        statement.setFilter(Filter.equal(ACTIVE_BIN, Boolean.toString(active)));
+        try {
+            final RecordSet rs = (RecordSet) retryer.call(() ->
+                    client.query(client.getQueryPolicyDefault(), statement));
+            rs.iterator().forEachRemaining(keyRecord ->
+                    activeQueuesMap.put(
+                            ((String) keyRecord.key.userKey.getObject()),
+                            buildQueueEntity(keyRecord.record)
+                    )
+            );
+            return Collections.unmodifiableMap(activeQueuesMap);
+        } catch (Exception e) {
+            log.error("Error getting queues from AS", e);
+            throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
+        }
+    }
+
+    /**
+     * Re-reads one queue and patches it into the cached listings; drops the whole cache if the
+     * read fails. A listing that is mid-load is patched once it lands.
+     */
+    private void refreshCached(final String name) {
+        final Optional<QueueEntity> current;
+        try {
+            current = get(name);
+        } catch (Exception e) {
+            queues.invalidateAll();
+            return;
+        }
+        for (final boolean active : new boolean[]{true, false}) {
+            queues.asMap().computeIfPresent(active, (key, listing) -> {
+                final Map<String, QueueEntity> patched = new HashMap<>(listing);
+                patched.remove(name);
+                current.filter(entity -> entity.isActive() == key)
+                        .ifPresent(entity -> patched.put(name, entity));
+                return Collections.unmodifiableMap(patched);
+            });
         }
     }
 

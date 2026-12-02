@@ -81,6 +81,16 @@ public class Constants {
     public static final long SCHEDULER_SHUTDOWN_GRACE_IN_MS = 10_000L;
 
     public static final long CONSUMER_RUN_BUDGET_IN_MS = 30_000L;
+    // Poll pause after a transient storage failure, in consumer ticks (DELAY_PERIOD_IN_MS).
+    public static final int DEFAULT_BUSY_PAUSE_MIN_TICKS = 1;
+    public static final int DEFAULT_BUSY_PAUSE_MAX_TICKS = 3;
+    public static final long BUSY_WARN_INTERVAL_IN_MS = 60_000L;
+    // Bound on cause-chain walks, so a cyclic chain cannot loop.
+    public static final int MAX_CAUSE_DEPTH = 5;
+    public static final long DEFAULT_REGISTRY_CACHE_IN_MS = 30_000L;
+    public static final int DEFAULT_REGISTRY_MAX_ATTEMPTS = 2;
+    public static final long DEFAULT_REGISTRY_RETRY_MIN_DELAY_IN_MS = 50L;
+    public static final long DEFAULT_REGISTRY_RETRY_MAX_DELAY_IN_MS = 150L;
 
     /**
      * Ceiling on a single {@code MessageHandler.handle} call, overridable per queue and always

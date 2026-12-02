@@ -23,7 +23,9 @@ import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.ShardDepth;
 import com.phonepe.ignis.config.BatchingConfig;
+import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.consumer.MagazineConsumerTask;
+import com.phonepe.ignis.consumer.PollBackoff;
 import com.phonepe.ignis.exception.ErrorCode;
 import com.phonepe.ignis.exception.IgnisMQException;
 import com.phonepe.ignis.metric.IgnisMetrics;
@@ -72,6 +74,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
     private final ShovelConfig shovelConfig;
     private final BatchingConfig batchingConfig;
     private final QueueMeters meters;
+    private final PollBackoff pollBackoff;
 
     MagazineQueue(
             final String clientId,
@@ -93,8 +96,10 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
             final IgnisSchedulerCommands scheduler,
             final HandlerExecutor handlerExecutor,
             final MeterRegistry meterRegistry,
-            final IgnisMetrics metrics) {
+            final IgnisMetrics metrics,
+            final ConsumerConfig consumerConfig) {
         this.meters = new QueueMeters(metrics, queueName);
+        this.pollBackoff = new PollBackoff(consumerConfig);
         this.messageHandler = messageHandler;
         this.mapper = mapper;
         this.clazz = clazz;
@@ -183,7 +188,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
                 .forEach(i -> consumers.add(scheduler.scheduleRepeating(
                         new MagazineConsumerTask<>(magazine, sidelineMagazine, messageHandler,
                                 mapper, clazz, batchingConfig, Constants.CONSUMER_RUN_BUDGET_IN_MS,
-                                handlerExecutor, handlerTimeoutMillis, meters),
+                                handlerExecutor, handlerTimeoutMillis, meters, pollBackoff),
                         Constants.INITIAL_DELAY_IN_MS,
                         Constants.DELAY_PERIOD_IN_MS)));
         log.info("Created {} new consumers of queue '{}', Total consumers = {}",

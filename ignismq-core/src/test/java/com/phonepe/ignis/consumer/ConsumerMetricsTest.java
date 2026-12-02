@@ -21,6 +21,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.config.BatchingConfig;
+import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.metric.QueueMeters;
 import com.phonepe.ignis.scheduler.HandlerExecutor;
@@ -255,7 +256,7 @@ class ConsumerMetricsTest {
 
             new MagazineConsumerTask<>(magazine, sidelineMagazine, handler(true), new ObjectMapper(),
                     String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, full,
-                    HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE)).run();
+                    HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build())).run();
 
             assertEquals(1.0, sidelined("saturated"));
             assertEquals(0.0, sidelined("rejected"));
@@ -385,7 +386,7 @@ class ConsumerMetricsTest {
     private MagazineConsumerTask<Integer> integerTask(final MessageHandler<Integer> handler) {
         return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
                 Integer.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE));
+                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()));
     }
 
     private static MessageHandler<Integer> integerHandler() {
@@ -471,7 +472,7 @@ class ConsumerMetricsTest {
         return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
                 String.class, BatchingConfig.builder().maxBatchSize(maxBatchSize)
                 .maxWaitTimeInSecs(1).build(), Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE));
+                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()));
     }
 
     /**
@@ -500,7 +501,7 @@ class ConsumerMetricsTest {
     private MagazineConsumerTask<String> task(final MessageHandler<String> handler) {
         return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
                 String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE));
+                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()));
     }
 
     private static MessageHandler<String> handler(final boolean outcome) {

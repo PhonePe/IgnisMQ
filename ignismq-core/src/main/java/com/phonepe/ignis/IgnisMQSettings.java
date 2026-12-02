@@ -16,6 +16,8 @@
 
 package com.phonepe.ignis;
 
+import com.phonepe.ignis.config.ConsumerConfig;
+import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.utils.Constants;
 import lombok.Builder;
 import lombok.Value;
@@ -46,6 +48,14 @@ public class IgnisMQSettings {
      */
     @Builder.Default
     boolean perQueueStorageMetrics = false;
+
+    /** Queue registry caching and retries. */
+    @Builder.Default
+    RegistryConfig registry = RegistryConfig.builder().build();
+
+    /** Consumer polling, e.g. the pause after a transient storage failure. */
+    @Builder.Default
+    ConsumerConfig consumer = ConsumerConfig.builder().build();
 
     public static IgnisMQSettings defaults() {
         return IgnisMQSettings.builder().build();

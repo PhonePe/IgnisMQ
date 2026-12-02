@@ -22,6 +22,7 @@ import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.policy.ClientPolicy;
 import com.phonepe.aerospike.config.AerospikeConfiguration;
 import com.phonepe.aerospike.config.AerospikeHost;
+import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.service.AerospikeQueueService;
 import com.phonepe.ignis.storage.AerospikeStorage;
 import com.phonepe.ignis.storage.BaseStorage;
@@ -110,7 +111,7 @@ public abstract class AerospikeTestBase {
 
     protected AerospikeQueueService createQueueService() {
         return new AerospikeQueueService(
-                aerospikeClient, getAerospikeConfiguration(),
+                aerospikeClient, RegistryConfig.builder().build(),
                 AEROSPIKE_NAMESPACE, CLIENT_ID, FARM_ID);
     }
 }

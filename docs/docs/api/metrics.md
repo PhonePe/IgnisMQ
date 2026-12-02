@@ -50,7 +50,7 @@ IgnisMQ also passes its `MeterRegistry` to Magazine, so `magazine.*` meters appe
 | `ignismq.publish` | Timer | `queue`, `outcome` | One `publish()` call: serialisation plus the storage write |
 | `ignismq.consume` | Timer | `queue` | **Processing one batch after it has been claimed.** See the scope note below |
 | `ignismq.messages` | Counter | `queue`, `outcome` | Terminal disposition per message: `acked`, `sidelined` or `ignored` |
-| `ignismq.poll` | Counter | `queue`, `result` | Whether a poll returned work. A high `empty` rate means consumers are over-provisioned for the traffic |
+| `ignismq.poll` | Counter | `queue`, `result` | Whether a poll returned work. A high `empty` rate means consumers are over-provisioned for the traffic. `busy` (registered on first use) is a poll that hit a transient storage failure (KEY_BUSY, timeout, retries exhausted) and paused the queue's polls for 1-3 s |
 | `ignismq.sideline` | Counter | `queue`, `reason` | Why a message was sidelined, including `sideline_refused` |
 | `ignismq.consumer.budget.exhausted` | Counter | `queue` | A consumer handed its thread back with work still waiting |
 

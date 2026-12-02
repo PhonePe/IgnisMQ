@@ -23,6 +23,8 @@ import com.phonepe.ignis.client.impl.AerospikeStoreClient;
 import com.phonepe.ignis.common.MagazineRegistry;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.config.BatchingConfig;
+import com.phonepe.ignis.config.ConsumerConfig;
+import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.exception.ErrorCode;
 import com.phonepe.ignis.exception.IgnisMQException;
@@ -75,6 +77,7 @@ public final class IgnisMQManager {
     private final QueueSweeper queueSweeper;
     private final QueueRefresher queueRefresher;
     private final IgnisSchedulers schedulers;
+    private final ConsumerConfig consumerConfig;
 
     /**
      * The manager builds a storage client and closes it on {@link #stop()}.
@@ -99,6 +102,7 @@ public final class IgnisMQManager {
         this.storage = storage;
         this.mapper = mapper;
         this.farmId = farmId;
+        this.consumerConfig = effective.getConsumer();
         this.schedulers = new IgnisSchedulers(effective.getWorkerThreads());
         // Built before any queue or storage, so the storage-meter filter applies to every one of them.
         this.metrics = new IgnisMetrics(
@@ -112,7 +116,7 @@ public final class IgnisMQManager {
 
         this.ownsStorageClient = Objects.isNull(storageClient);
         this.storageClient = ownsStorageClient ? buildStorageClient() : storageClient;
-        this.queueService = buildQueueCommands(storage, this.storageClient);
+        this.queueService = buildQueueCommands(storage, this.storageClient, effective.getRegistry());
 
         this.taskInitializer = new TaskInitializer(curatorFramework, queueService, clientId,
                 storage, this.storageClient, farmId, metrics, schedulers.getControl(),
@@ -402,14 +406,15 @@ public final class IgnisMQManager {
                 storageClient, storage, concurrency, messageHandlers.get(messageHandlerType).getValue(),
                 shovelConfig, mapper, messageHandlers.get(messageHandlerType).getKey(),
                 batchingConfig, sweepDurationInMillis, handlerTimeoutInMillis, schedulers.getWorker(),
-                schedulers.getHandler(), meterRegistry, metrics
+                schedulers.getHandler(), meterRegistry, metrics, consumerConfig
         );
     }
 
-    private QueueService buildQueueCommands(final BaseStorage storage, final StorageClient storageClient) {
+    private QueueService buildQueueCommands(final BaseStorage storage, final StorageClient storageClient,
+                                            final RegistryConfig registry) {
         return storage.accept(aerospikeStorage -> new AerospikeQueueService(
                 (IAerospikeClient) storageClient.getClient(),
-                aerospikeStorage.getConfiguration(),
+                registry,
                 aerospikeStorage.getNamespace(),
                 clientId,
                 farmId));

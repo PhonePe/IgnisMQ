@@ -18,7 +18,11 @@ package com.phonepe.ignis.service;
 
 import com.aerospike.client.Bin;
 import com.aerospike.client.Key;
+import com.aerospike.client.IAerospikeClient;
+import com.aerospike.client.policy.QueryPolicy;
+import com.aerospike.client.query.Statement;
 import com.phonepe.ignis.config.BatchingConfig;
+import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.util.AerospikeTestBase;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,8 +30,13 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
 
 class AerospikeQueueServiceTest extends AerospikeTestBase {
 
@@ -285,5 +294,68 @@ class AerospikeQueueServiceTest extends AerospikeTestBase {
     void testExistsReturnsTrue() {
         service.store("EXISTS_Q", buildEntity(true), 1200);
         assertTrue(service.exists("EXISTS_Q"));
+    }
+
+    @Test
+    void testConcurrentListingsShareOneQuery() {
+        final IAerospikeClient client = spy(aerospikeClient);
+        final AerospikeQueueService cached = new AerospikeQueueService(client, RegistryConfig.builder().build(),
+                AEROSPIKE_NAMESPACE, CLIENT_ID, FARM_ID);
+        cached.store("Q1", buildEntity(true), 1200);
+        final CountDownLatch start = new CountDownLatch(1);
+        final CompletableFuture<?>[] calls = IntStream.range(0, 8)
+                .mapToObj(i -> CompletableFuture.runAsync(() -> {
+                    try {
+                        start.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    assertTrue(cached.getQueues(true).containsKey("Q1"));
+                }))
+                .toArray(CompletableFuture[]::new);
+        start.countDown();
+        CompletableFuture.allOf(calls).join();
+
+        verify(client, times(1)).query(any(QueryPolicy.class), any(Statement.class));
+    }
+
+    @Test
+    void testALocalWritePatchesOnlyThatQueue() {
+        final AerospikeQueueService other = createQueueService();
+        service.store("Q1", buildEntity(true), 1200);
+        service.store("Q3", buildEntity(true), 1200);
+        assertEquals(2, service.getQueues(true).size());
+
+        other.store("Q2", buildEntity(true), 1200);
+        service.updateState("Q1", false);
+        service.updateConcurrency("Q3", 9);
+
+        final Map<String, QueueEntity> active = service.getQueues(true);
+        assertFalse(active.containsKey("Q1"), "a local deactivation is seen at once");
+        assertEquals(9, active.get("Q3").getConcurrency(), "a local update is seen at once");
+        assertFalse(active.containsKey("Q2"), "another instance's write waits for the cache to expire");
+        assertTrue(service.getQueues(false).containsKey("Q1"));
+    }
+
+    @Test
+    void testALocalWriteDoesNotExtendTheListingsLife() throws InterruptedException {
+        final AerospikeQueueService shortLived = new AerospikeQueueService(aerospikeClient,
+                RegistryConfig.builder().cacheMs(500).build(), AEROSPIKE_NAMESPACE, CLIENT_ID, FARM_ID);
+        shortLived.store("Q1", buildEntity(true), 1200);
+        shortLived.getQueues(true);
+        createQueueService().store("Q2", buildEntity(true), 1200);
+
+        Thread.sleep(300);
+        shortLived.updateConcurrency("Q1", 7);
+        Thread.sleep(300);
+
+        assertTrue(shortLived.getQueues(true).containsKey("Q2"));
+    }
+
+    @Test
+    void testCallersGetTheirOwnCopy() {
+        service.store("Q1", buildEntity(true), 1200);
+        service.getQueues(true).clear();
+        assertTrue(service.getQueues(true).containsKey("Q1"));
     }
 }

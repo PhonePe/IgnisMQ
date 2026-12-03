@@ -55,13 +55,7 @@ public final class AerospikeStoreClient implements StorageClient<IAerospikeClien
             return;
         }
 
-        val writePolicy = configureWritePolicy(config);
-        val readPolicy = configureReadPolicy(config);
-        val scanPolicy = configureScanPolicy(config);
-        val batchPolicy = configureBatchPolicy(config);
-        val clientPolicy = configureClientPolicy(config, readPolicy, writePolicy, scanPolicy, batchPolicy);
-
-
+        val clientPolicy = clientPolicy(config);
         log.info("Connecting to remote aerospike: hosts = {}", config.getHosts());
         val aerospikeHosts = hosts(config.getHosts());
         client = new AerospikeClient(clientPolicy, aerospikeHosts.toArray(new Host[0]));
@@ -78,11 +72,11 @@ public final class AerospikeStoreClient implements StorageClient<IAerospikeClien
         }
     }
 
-    private ClientPolicy configureClientPolicy(AerospikeConfiguration configuration,
-                                               Policy readPolicy,
-                                               WritePolicy writePolicy,
-                                               ScanPolicy scanPolicy,
-                                               BatchPolicy batchPolicy) {
+    /**
+     * Applies every client-policy field of {@link AerospikeConfiguration}, as aerospike-bundle does
+     * for the app's own client. Magazine derives its per-call policies from these defaults.
+     */
+    static ClientPolicy clientPolicy(final AerospikeConfiguration configuration) {
         ClientPolicy clientPolicy = new ClientPolicy();
         clientPolicy.user = configuration.getUser();
         clientPolicy.password = configuration.getPassword();
@@ -91,16 +85,25 @@ public final class AerospikeStoreClient implements StorageClient<IAerospikeClien
         clientPolicy.threadPool = configuration.getThreadPoolSize() > 0
                 ? Executors.newFixedThreadPool(configuration.getThreadPoolSize())
                 : Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors() * 4);
+        clientPolicy.rackId = configuration.getRackId();
+        clientPolicy.rackAware = configuration.isRackAware();
+        if (Objects.nonNull(configuration.getMaxSocketIdle())) {
+            clientPolicy.maxSocketIdle = configuration.getMaxSocketIdle();
+        }
 
-        clientPolicy.readPolicyDefault = readPolicy;
-        clientPolicy.writePolicyDefault = writePolicy;
-        clientPolicy.scanPolicyDefault = scanPolicy;
-        clientPolicy.batchPolicyDefault = batchPolicy;
+        clientPolicy.readPolicyDefault = configureReadPolicy(configuration);
+        clientPolicy.writePolicyDefault = configureWritePolicy(configuration);
+        clientPolicy.scanPolicyDefault = configureScanPolicy(configuration);
+        clientPolicy.batchPolicyDefault = configureBatchPolicy(configuration);
+        clientPolicy.queryPolicyDefault = configureQueryPolicy(configuration);
         final Set<String> tlsProtocols = configuration.getTlsProtocols();
         if (isPresent(configuration.getUser()) && isPresent(configuration.getPassword())) {
             clientPolicy.tlsPolicy = new TlsPolicy();
         }
         if (tlsProtocols != null && !tlsProtocols.isEmpty()) {
+            if (Objects.isNull(clientPolicy.tlsPolicy)) {
+                clientPolicy.tlsPolicy = new TlsPolicy();
+            }
             clientPolicy.tlsPolicy.protocols = tlsProtocols.toArray(new String[0]);
         }
         return clientPolicy;
@@ -110,10 +113,10 @@ public final class AerospikeStoreClient implements StorageClient<IAerospikeClien
         return value != null && !value.isEmpty();
     }
 
-    private WritePolicy configureWritePolicy(final AerospikeConfiguration aerospikeConfiguration) {
+    private static WritePolicy configureWritePolicy(final AerospikeConfiguration aerospikeConfiguration) {
         WritePolicy writePolicy = new WritePolicy();
         writePolicy.maxRetries = aerospikeConfiguration.getRetries();
-        writePolicy.replica = Replica.MASTER_PROLES;
+        writePolicy.replica = aerospikeConfiguration.getReplica();
         writePolicy.sleepBetweenRetries = aerospikeConfiguration.getSleepBetweenRetries();
         writePolicy.commitLevel = CommitLevel.COMMIT_ALL;
         writePolicy.socketTimeout = aerospikeConfiguration.getSocketTimeout();
@@ -122,10 +125,10 @@ public final class AerospikeStoreClient implements StorageClient<IAerospikeClien
         return writePolicy;
     }
 
-    private Policy configureReadPolicy(final AerospikeConfiguration aerospikeConfiguration) {
+    private static Policy configureReadPolicy(final AerospikeConfiguration aerospikeConfiguration) {
         Policy readPolicy = new Policy();
         readPolicy.maxRetries = aerospikeConfiguration.getRetries();
-        readPolicy.replica = Replica.MASTER_PROLES;
+        readPolicy.replica = aerospikeConfiguration.getReplica();
         readPolicy.sleepBetweenRetries = aerospikeConfiguration.getSleepBetweenRetries();
         readPolicy.socketTimeout = aerospikeConfiguration.getSocketTimeout();
         readPolicy.totalTimeout = aerospikeConfiguration.getTotalTimeout();
@@ -134,7 +137,7 @@ public final class AerospikeStoreClient implements StorageClient<IAerospikeClien
         return readPolicy;
     }
 
-    private ScanPolicy configureScanPolicy(final AerospikeConfiguration aerospikeConfiguration) {
+    private static ScanPolicy configureScanPolicy(final AerospikeConfiguration aerospikeConfiguration) {
         ScanPolicy scanPolicy = new ScanPolicy();
         scanPolicy.concurrentNodes = true;
         scanPolicy.maxConcurrentNodes = aerospikeConfiguration.getScanMaxConcurrentNodes();
@@ -142,15 +145,33 @@ public final class AerospikeStoreClient implements StorageClient<IAerospikeClien
         return scanPolicy;
     }
 
-    private BatchPolicy configureBatchPolicy(final AerospikeConfiguration aerospikeConfiguration) {
+    private static BatchPolicy configureBatchPolicy(final AerospikeConfiguration aerospikeConfiguration) {
         BatchPolicy batchPolicy = new BatchPolicy();
         batchPolicy.maxConcurrentThreads = aerospikeConfiguration.getBatchMaxConcurrentThreads();
         batchPolicy.allowInline = true;
         batchPolicy.readModeSC = aerospikeConfiguration.getReadModeSC();
+        batchPolicy.replica = aerospikeConfiguration.getReplica();
+        batchPolicy.maxRetries = aerospikeConfiguration.getRetries();
+        batchPolicy.sleepBetweenRetries = aerospikeConfiguration.getSleepBetweenRetries();
+        batchPolicy.socketTimeout = aerospikeConfiguration.getSocketTimeout();
+        batchPolicy.totalTimeout = aerospikeConfiguration.getTotalTimeout();
         return batchPolicy;
     }
 
-    private List<Host> hosts(final List<AerospikeHost> connections) {
+    /** Timeouts left at Aerospike's defaults: a sindex query is not a point read. */
+    private static QueryPolicy configureQueryPolicy(final AerospikeConfiguration aerospikeConfiguration) {
+        QueryPolicy queryPolicy = new QueryPolicy();
+        queryPolicy.maxConcurrentNodes = aerospikeConfiguration.getQueryMaxConcurrentNodes();
+        queryPolicy.shortQuery = aerospikeConfiguration.isShortQuery();
+        if (aerospikeConfiguration.getQueryRecordQueueSize() > 0) {
+            queryPolicy.recordQueueSize = aerospikeConfiguration.getQueryRecordQueueSize();
+        }
+        queryPolicy.includeBinData = true;
+        queryPolicy.readModeSC = aerospikeConfiguration.getReadModeSC();
+        return queryPolicy;
+    }
+
+    private static List<Host> hosts(final List<AerospikeHost> connections) {
         return connections.stream()
                 .map(connection -> new Host(connection.getHost(), connection.getTlsName(), connection.getPort()))
                 .collect(Collectors.toList());

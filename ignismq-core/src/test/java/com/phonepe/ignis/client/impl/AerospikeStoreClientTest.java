@@ -17,6 +17,8 @@
 package com.phonepe.ignis.client.impl;
 
 import com.aerospike.client.IAerospikeClient;
+import com.aerospike.client.policy.ClientPolicy;
+import com.aerospike.client.policy.Replica;
 import com.phonepe.aerospike.config.AerospikeConfiguration;
 import com.phonepe.aerospike.config.AerospikeHost;
 import com.phonepe.ignis.util.AerospikeTestBase;
@@ -119,5 +121,50 @@ class AerospikeStoreClientTest extends AerospikeTestBase {
         // failure is what proves the user/password/TLS branch was exercised.
         assertThrows(Exception.class, () -> new AerospikeStoreClient(config),
                 "a TLS client cannot connect to the non-TLS test container");
+    }
+
+    @Test
+    void everyConfiguredClientFieldIsApplied() {
+        final AerospikeConfiguration config = AerospikeConfiguration.builder()
+                .hosts(List.of(AerospikeHost.builder().host(getContainerHost()).port(getContainerPort()).build()))
+                .replica(Replica.SEQUENCE).rackId(3).rackAware(true).maxSocketIdle(17)
+                .retries(4).sleepBetweenRetries(30).socketTimeout(250).totalTimeout(900)
+                .queryMaxConcurrentNodes(2).shortQuery(false).queryRecordQueueSize(123)
+                .build();
+        final ClientPolicy policy = AerospikeStoreClient.clientPolicy(config);
+        policy.threadPool.shutdown();
+
+        assertEquals(3, policy.rackId);
+        assertTrue(policy.rackAware);
+        assertEquals(17, policy.maxSocketIdle);
+        assertEquals(Replica.SEQUENCE, policy.readPolicyDefault.replica);
+        assertEquals(Replica.SEQUENCE, policy.writePolicyDefault.replica);
+        assertEquals(Replica.SEQUENCE, policy.batchPolicyDefault.replica);
+        assertEquals(4, policy.batchPolicyDefault.maxRetries);
+        assertEquals(30, policy.batchPolicyDefault.sleepBetweenRetries);
+        assertEquals(250, policy.batchPolicyDefault.socketTimeout);
+        assertEquals(900, policy.batchPolicyDefault.totalTimeout);
+        assertEquals(2, policy.queryPolicyDefault.maxConcurrentNodes);
+        assertFalse(policy.queryPolicyDefault.shortQuery);
+        assertEquals(123, policy.queryPolicyDefault.recordQueueSize);
+    }
+
+    @Test
+    void unsetMaxSocketIdleKeepsTheClientDefault() {
+        final ClientPolicy policy = AerospikeStoreClient.clientPolicy(getAerospikeConfiguration());
+        policy.threadPool.shutdown();
+        assertEquals(new ClientPolicy().maxSocketIdle, policy.maxSocketIdle);
+        assertTrue(policy.queryPolicyDefault.recordQueueSize > 0, "a zero queue size breaks every query");
+    }
+
+    @Test
+    void tlsProtocolsWithoutCredentialsDoNotFail() {
+        final AerospikeConfiguration config = AerospikeConfiguration.builder()
+                .hosts(List.of(AerospikeHost.builder().host(getContainerHost()).port(getContainerPort()).build()))
+                .tlsProtocols(Set.of("TLSv1.2"))
+                .build();
+        final ClientPolicy policy = AerospikeStoreClient.clientPolicy(config);
+        policy.threadPool.shutdown();
+        assertArrayEquals(new String[]{"TLSv1.2"}, policy.tlsPolicy.protocols);
     }
 }

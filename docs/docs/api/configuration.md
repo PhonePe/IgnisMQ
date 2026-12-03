@@ -179,6 +179,11 @@ Provided by `aerospike-bundle`. Common fields:
 | `totalTimeout`           | `int`      | Total timeout for an operation including all retries (ms).  |
 | `maxConnectionsPerNode`  | `int`      | Maximum connection pool size per Aerospike node.            |
 | `threadPoolSize`         | `int`      | Size of the client-side thread pool for async operations.   |
+| `replica`, `readModeSC`  | enums      | Applied to read, write and batch policies.                  |
+| `rackId`, `rackAware`, `maxSocketIdle` | | Client policy. `maxSocketIdle` only when set.     |
+| `queryMaxConcurrentNodes`, `shortQuery`, `queryRecordQueueSize`, `scanMaxConcurrentNodes`, `batchMaxConcurrentThreads` | | Query, scan and batch policies. |
+
+Every client-policy field is applied (see [Aerospike backend](../backends/aerospike.md#client-configuration)); `id`, `namespaces`, health-check and metrics flags are aerospike-bundle features and are ignored.
 
 ---
 

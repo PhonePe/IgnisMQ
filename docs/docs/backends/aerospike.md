@@ -107,13 +107,19 @@ concurrent callers share one query.
 
 ## Client Configuration
 
-The Aerospike client is configured in `AerospikeStoreClient` with the following policies:
+ignisMQ builds its own client in `AerospikeStoreClient` and applies every client-policy field of
+`AerospikeConfiguration`, as aerospike-bundle does for the application's client. Magazine derives
+its per-call policies from these defaults.
 
 | Setting | Value |
 |---------|-------|
-| Write commit level | `CommitLevel.COMMIT_ALL` |
-| Write/read replica | `Replica.MASTER_PROLES` |
-| Connection pool | `maxConnectionsPerNode` from config |
+| Write commit level | `CommitLevel.COMMIT_ALL` (fixed) |
+| Read/write/batch replica | `replica` from config (default `MASTER_PROLES`) |
+| Read/write/batch retries and timeouts | `retries`, `sleepBetweenRetries`, `socketTimeout`, `totalTimeout` |
+| Batch | `batchMaxConcurrentThreads`, `readModeSC` |
+| Query (registry sindex) | `queryMaxConcurrentNodes`, `shortQuery`, `queryRecordQueueSize` (0 keeps the client default); timeouts stay at Aerospike defaults |
+| Scan | `scanMaxConcurrentNodes`; timeouts stay at Aerospike defaults |
+| Client | `maxConnectionsPerNode`, `rackId`, `rackAware`, `maxSocketIdle` (when set), user/password, `tlsProtocols` |
 | Thread pool | `threadPoolSize` (default: `availableProcessors * 4`) |
 | Write policy | `sendKey = true` (stores user key for retrieval) |
 | TTL on write | Configurable per operation (`-2` = don't update TTL) |

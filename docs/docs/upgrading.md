@@ -170,6 +170,9 @@ All tunable through `IgnisMQSettings` (see [configuration](api/configuration.md#
 - **New queues are pointers-only** (`magazine.metadataMode`). Every instance must run this version
   before the first new queue is created: older versions never see such a queue's shards as active.
   Existing queues keep their mode. Set `POINTERS_AND_COUNTERS` during a rolling upgrade.
+- **The ignisMQ Aerospike client applies the whole `AerospikeConfiguration`**: `replica` (was fixed
+  `MASTER_PROLES`), `rackId`/`rackAware`, `maxSocketIdle`, and the query settings. Batch reads now use
+  the configured retries and timeouts instead of Aerospike's defaults.
 - **Registry listings are cached for 30 s** and use their own retry (2 attempts), not the
   application's Aerospike `retries`. A queue created on another instance can take up to 30 s longer
   to be adopted through `refreshQueues()`.

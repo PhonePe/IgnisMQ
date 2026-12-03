@@ -363,7 +363,7 @@ A manager owns three pools:
 
 | Pool | Threads | Runs | Why separate |
 |---|---|---|---|
-| **Control** | Fixed at 2 | Queue watcher, sweeper | This is the control plane. The watcher is how a queue created elsewhere becomes consumable here; the sweeper is the only thing that rescues messages from a dead consumer. Neither may be starved by the data plane it supervises |
+| **Control** | Fixed at 4 | Queue watcher, sweeper, queue-depth publish/read | This is the control plane. The watcher is how a queue created elsewhere becomes consumable here; the sweeper is the only thing that rescues messages from a dead consumer. Neither may be starved by the data plane it supervises |
 | **Worker** | Grows to `workerThreads` (default 256) | Consumers and shovels | Shovels sit here deliberately: they are per-queue, configurable and do storage I/O — the same class of work as a consumer |
 | **Handler** | Up to `workerThreads` | Your `MessageHandler` code, and nothing else | The only way to bound how long a worker waits for arbitrary user code is to not run it on that thread |
 

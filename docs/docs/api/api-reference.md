@@ -79,7 +79,7 @@ In both forms `settings` may be `null`, which means `IgnisMQSettings.defaults()`
 void initialiseMessageHandlers(Map<String, Map.Entry<Class, MessageHandler>> messageHandlers)
 ```
 
-Registers all message handler mappings. **Must be called exactly once** before any call to `createQueue`. Subsequent calls will fail. Internally calls `refreshQueues()` to sync state from the database. Framework integrations may expose `getQueueStats()` through their metrics system.
+Registers all message handler mappings. **Must be called exactly once** before any call to `createQueue`. Subsequent calls will fail. Internally calls `refreshQueues()` to sync state from the database. Framework integrations may expose `getQueueStats()` through their metrics system; it serves the leader's shared depth snapshot and reads no storage.
 
 > [!WARNING]
 > Calling this method more than once will throw an exception. Ensure all handlers are collected into a single map before invoking.
@@ -647,7 +647,7 @@ The constants that affect behaviour a caller can observe. `Constants.java` also 
 | `TTL_FACTOR_FOR_QUEUE_EXPIRY` | `2` | Multiplier applied to queue expiry for internal storage TTL. |
 | `PARALLEL_FACTOR` | `64` | Sweep parallelism across queues. |
 | `DEFAULT_WORKER_THREADS` | `256` | Default ceiling for the worker and handler pools. |
-| `SCHEDULER_CONTROL_THREADS` | `2` | Fixed size of the control pool: watcher and sweeper. |
+| `SCHEDULER_CONTROL_THREADS` | `4` | Fixed size of the control pool: watcher, sweeper and the queue-depth publish/read tasks. |
 | `CONSUMER_RUN_BUDGET_IN_MS` | `30000` | How long one consumer invocation may hold a worker thread. |
 | `DEFAULT_HANDLER_TIMEOUT_IN_MINS` | `10` | Default handler execution budget. |
 | `MAX_HANDLER_TIMEOUT_IN_MINS` | `30` | Ceiling for `handlerTimeoutInMins`. Also clamped to half of `sweepDuration`. |

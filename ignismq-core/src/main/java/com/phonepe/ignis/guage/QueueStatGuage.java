@@ -19,13 +19,11 @@ package com.phonepe.ignis.guage;
 import com.phonepe.ignis.IQueue;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.metric.QueueStat;
-import com.phonepe.ignis.service.QueueService;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.Collections;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Supplier;
 
 /**
@@ -33,36 +31,38 @@ import java.util.function.Supplier;
  */
 @Slf4j
 public class QueueStatGuage implements Supplier<List<QueueStat>> {
-    private final QueueService queueService;
     private final Supplier<Map<String, IQueue<?>>> localQueues;
 
     /**
-     * @param queueService source of the queues registered in storage
-     * @param localQueues  supplier of the queues this process actually holds; only these can be
-     *                     reported on, because reporting requires a live magazine handle
+     * @param localQueues the queues this process holds; reporting needs a live magazine handle, and
+     *                    the watcher already drops a queue deactivated elsewhere, so no registry
+     *                    query is needed
      */
-    public QueueStatGuage(final QueueService queueService,
-                          final Supplier<Map<String, IQueue<?>>> localQueues) {
-        this.queueService = queueService;
+    public QueueStatGuage(final Supplier<Map<String, IQueue<?>>> localQueues) {
         this.localQueues = localQueues;
     }
 
+    /**
+     * A queue whose metadata cannot be read is left out (absent, never reported as 0).
+     *
+     * @throws IllegalStateException when queues are held but none could be read, so the caller
+     *                               keeps its previous snapshot instead of publishing an empty one.
+     */
     @Override
     public List<QueueStat> get() {
-        try {
-            Map<String, IQueue<?>> cachedQueues = localQueues.get();
-            return queueService.getQueues(true).keySet()
-                    .stream()
-                    .map(name -> {
-                        final IQueue<?> queue = cachedQueues.get(name);
-                        return queue == null ? null : toStat(name, queue);
-                    })
-                    .filter(Objects::nonNull)
-                    .toList();
-        } catch (Exception e) {
-            log.info("Error calculating metrics", e);
-            return Collections.emptyList();
+        final Map<String, IQueue<?>> queues = localQueues.get();
+        final List<QueueStat> stats = new ArrayList<>(queues.size());
+        queues.forEach((name, queue) -> {
+            try {
+                stats.add(toStat(name, queue));
+            } catch (Exception e) {
+                log.warn("Could not read depth of queue {}; leaving it out of this snapshot", name, e);
+            }
+        });
+        if (stats.isEmpty() && !queues.isEmpty()) {
+            throw new IllegalStateException("Could not read the depth of any of " + queues.size() + " queues");
         }
+        return stats;
     }
 
     private static QueueStat toStat(final String name, final IQueue<?> queue) {

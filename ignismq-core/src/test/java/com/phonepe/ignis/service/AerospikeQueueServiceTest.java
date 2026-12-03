@@ -24,10 +24,13 @@ import com.aerospike.client.query.Statement;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.entity.QueueEntity;
+import com.phonepe.ignis.metric.QueueStat;
+import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.util.AerospikeTestBase;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -357,5 +360,56 @@ class AerospikeQueueServiceTest extends AerospikeTestBase {
         service.store("Q1", buildEntity(true), 1200);
         service.getQueues(true).clear();
         assertTrue(service.getQueues(true).containsKey("Q1"));
+    }
+
+    @Test
+    void testQueueStatsRoundTripThroughOneRecord() {
+        assertTrue(service.getQueueStats().isEmpty(), "no snapshot yet");
+        service.store("Q1", buildEntity(true), 1200);
+
+        service.storeQueueStats(List.of(QueueStat.builder().name("Q1").published(10).consumed(4)
+                .sidelined(2).shovelled(1).build()), 60);
+
+        final QueueStat stat = service.getQueueStats().get(0);
+        assertEquals("Q1", stat.getName());
+        assertEquals(10, stat.getPublished());
+        assertEquals(6, stat.getUnConsumed());
+        assertEquals(2, stat.getSidelined());
+        assertEquals(1, stat.getShovelled());
+        assertTrue(stat.isActive());
+        assertEquals(1, service.getQueues(true).size(), "the snapshot never shows up as a queue");
+    }
+
+    @Test
+    void testALargeSnapshotIsSplitAcrossChunks() {
+        final int queues = Constants.QUEUE_DEPTH_CHUNK_SIZE * 2 + 7;
+        service.storeQueueStats(stats(queues), 60);
+
+        final List<QueueStat> read = service.getQueueStats();
+        assertEquals(queues, read.size());
+        assertEquals(queues, read.stream().map(QueueStat::getName).distinct().count());
+    }
+
+    /** Chunks left over from a bigger earlier snapshot must not leak back in. */
+    @Test
+    void testAShrunkSnapshotIgnoresOldChunks() {
+        service.storeQueueStats(stats(Constants.QUEUE_DEPTH_CHUNK_SIZE * 3), 60);
+        service.storeQueueStats(stats(3), 60);
+
+        assertEquals(3, service.getQueueStats().size());
+    }
+
+    @Test
+    void testAnEmptySnapshotReadsAsEmpty() {
+        service.storeQueueStats(stats(5), 60);
+        service.storeQueueStats(List.of(), 60);
+
+        assertTrue(service.getQueueStats().isEmpty());
+    }
+
+    private static List<QueueStat> stats(final int count) {
+        return IntStream.range(0, count)
+                .mapToObj(i -> QueueStat.builder().name("QUEUE_" + i).published(i).build())
+                .toList();
     }
 }

@@ -25,6 +25,7 @@ import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.config.MagazineConfig;
+import com.phonepe.ignis.config.QueueDepthMetricsConfig;
 import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.exception.ErrorCode;
@@ -60,26 +61,30 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Slf4j
 public final class IgnisMQManager {
-    private final MeterRegistry meterRegistry;
-    private final IgnisMetrics metrics;
-    private final Map<String, IQueue<?>> ignisMQMap = new ConcurrentHashMap<>();
     private final String clientId;
+    private final String farmId;
     private final BaseStorage storage;
     private final ObjectMapper mapper;
-    @Getter
-    private final TaskInitializer taskInitializer;
-    private final String farmId;
-    private Map<String, Map.Entry<Class, MessageHandler>> messageHandlers = new HashMap<>();
-    private final QueueService queueService;
-    private final StorageClient storageClient;
-    private final boolean ownsStorageClient;
-    private final QueueStatGuage queueStatGuage;
-    private final QueueDepthMetrics queueDepthMetrics;
-    private final QueueSweeper queueSweeper;
-    private final QueueRefresher queueRefresher;
-    private final IgnisSchedulers schedulers;
     private final ConsumerConfig consumerConfig;
     private final MagazineConfig magazineConfig;
+
+    private final IgnisMetrics metrics;
+    private final MeterRegistry meterRegistry;
+    private final IgnisSchedulers schedulers;
+
+    private final StorageClient storageClient;
+    private final boolean ownsStorageClient;
+    private final QueueService queueService;
+
+    @Getter
+    private final TaskInitializer taskInitializer;
+    private final QueueSweeper queueSweeper;
+    private final QueueRefresher queueRefresher;
+
+    private final QueueDepthMetrics queueDepthMetrics;
+
+    private final Map<String, IQueue<?>> ignisMQMap = new ConcurrentHashMap<>();
+    private Map<String, Map.Entry<Class, MessageHandler>> messageHandlers = new HashMap<>();
 
     /**
      * The manager builds a storage client and closes it on {@link #stop()}.
@@ -101,36 +106,34 @@ public final class IgnisMQManager {
                           final IgnisMQSettings settings) {
         final IgnisMQSettings effective = Objects.isNull(settings) ? IgnisMQSettings.defaults() : settings;
         this.clientId = clientId;
+        this.farmId = farmId;
         this.storage = storage;
         this.mapper = mapper;
-        this.farmId = farmId;
         this.consumerConfig = effective.getConsumer();
         this.magazineConfig = effective.getMagazine();
-        this.schedulers = new IgnisSchedulers(effective.getWorkerThreads());
-        // Built before any queue or storage, so the storage-meter filter applies to every one of them.
-        this.metrics = new IgnisMetrics(
-                Objects.requireNonNull(meterRegistry, "Meter registry is required."),
-                effective.isMetricsEnabled(), !effective.isPerQueueStorageMetrics());
-        // Magazine is an implementation detail ignisMQ's callers never configure, so disabling
-        // instrumentation has to silence its meters too. Both registries are therefore the same
-        // one: the caller's when enabled, a sink when not.
+
+        // Metrics first: the storage-meter filter must exist before any queue or storage is built.
+        this.metrics = buildMetrics(meterRegistry, effective);
+        // Magazine's meters go to the same registry, so disabling metrics silences them too.
         this.meterRegistry = metrics.getRegistry();
-        this.schedulers.bindTo(metrics);
+        this.schedulers = buildSchedulers(effective.getWorkerThreads());
 
         this.ownsStorageClient = Objects.isNull(storageClient);
         this.storageClient = ownsStorageClient ? buildStorageClient() : storageClient;
-        this.queueService = buildQueueCommands(storage, this.storageClient, effective.getRegistry());
+        this.queueService = buildQueueService(effective.getRegistry());
 
-        this.taskInitializer = new TaskInitializer(curatorFramework, queueService, clientId,
-                storage, this.storageClient, farmId, metrics, schedulers.getControl(),
-                this::lookupMagazines, magazineConfig);
-        this.queueStatGuage = new QueueStatGuage(queueService, this::getAllQueues);
-        this.queueDepthMetrics = new QueueDepthMetrics(metrics, queueStatGuage,
-                Constants.QUEUE_DEPTH_REFRESH_IN_MS);
+        this.taskInitializer = new TaskInitializer(curatorFramework, queueService, clientId, storage,
+                this.storageClient, farmId, metrics, schedulers.getControl(), this::lookupMagazines,
+                magazineConfig);
         this.queueSweeper = new QueueSweeper(queueService, clientId, storage, this.storageClient,
                 farmId, metrics, this::lookupMagazines, magazineConfig);
         this.queueRefresher = new QueueRefresher(queueService, new ManagedQueues());
+
+        this.queueDepthMetrics = new QueueDepthMetrics(metrics, new QueueStatGuage(this::getAllQueues), queueService,
+                taskInitializer::isLeader, effective.getQueueDepthMetrics());
+
         scheduleWatcher();
+        scheduleQueueDepth();
     }
 
     public void initialiseMessageHandlers(final Map<String, Map.Entry<Class, MessageHandler>> messageHandlers) {
@@ -143,11 +146,10 @@ public final class IgnisMQManager {
     }
 
     /**
-     * Point-in-time statistics for every active queue. Callers are expected to cache this: it
-     * issues metadata reads per queue and is not meant for a hot path.
+     * Every active queue's depth from the cluster-wide snapshot the leader publishes.
      */
     public List<QueueStat> getQueueStats() {
-        return queueStatGuage.get();
+        return queueDepthMetrics.snapshot();
     }
 
     /**
@@ -324,6 +326,14 @@ public final class IgnisMQManager {
                 Constants.WATCHER_INITIAL_DELAY_IN_MS, Constants.REFRESH_INTERVAL_IN_MS);
     }
 
+    private void scheduleQueueDepth() {
+        final QueueDepthMetricsConfig depth = queueDepthMetrics.getConfig();
+        schedulers.getControl().scheduleRepeating(queueDepthMetrics::publish,
+                Constants.INITIAL_DELAY_IN_MS, depth.getPublishIntervalMs());
+        schedulers.getControl().scheduleRepeating(queueDepthMetrics::refresh,
+                Constants.INITIAL_DELAY_IN_MS, depth.getReadIntervalMs());
+    }
+
     private MagazineRegistry.QueueMagazines lookupMagazines(final String queueName) {
         final IQueue<?> queue = ignisMQMap.get(queueName);
         if (!(queue instanceof MagazineQueue<?> magazineQueue)) {
@@ -369,9 +379,19 @@ public final class IgnisMQManager {
                 queueRequest.getQueueExpiry().toSeconds() * Constants.TTL_FACTOR_FOR_QUEUE_EXPIRY
         );
         ignisMQMap.put(queueRequest.getName(), queue);
-        queueDepthMetrics.register(queueRequest.getName());
         log.info("Queue '{}' successfully created", queueRequest.getName());
         refreshQueues();
+    }
+
+    private static IgnisMetrics buildMetrics(final MeterRegistry meterRegistry, final IgnisMQSettings settings) {
+        return new IgnisMetrics(Objects.requireNonNull(meterRegistry, "Meter registry is required."),
+                settings.isMetricsEnabled(), !settings.isPerQueueStorageMetrics());
+    }
+
+    private IgnisSchedulers buildSchedulers(final int workerThreads) {
+        final IgnisSchedulers built = new IgnisSchedulers(workerThreads);
+        built.bindTo(metrics);
+        return built;
     }
 
     private StorageClient buildStorageClient() {
@@ -413,8 +433,7 @@ public final class IgnisMQManager {
         );
     }
 
-    private QueueService buildQueueCommands(final BaseStorage storage, final StorageClient storageClient,
-                                            final RegistryConfig registry) {
+    private QueueService buildQueueService(final RegistryConfig registry) {
         return storage.accept(aerospikeStorage -> new AerospikeQueueService(
                 (IAerospikeClient) storageClient.getClient(),
                 registry,
@@ -457,7 +476,6 @@ public final class IgnisMQManager {
         @Override
         public void adopt(final String queueName, final QueueEntity entity) {
             ignisMQMap.put(queueName, fromEntity(queueName, entity));
-            queueDepthMetrics.register(queueName);
             log.info("Queue '{}' successfully created", queueName);
         }
 

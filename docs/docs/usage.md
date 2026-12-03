@@ -67,7 +67,7 @@ public class MyIgnisMQBundle extends IgnisMQBundle<MyAppConfiguration> {
 | `clientId` | `String` | Unique identifier for this application/service. Required |
 | `farmId` | `String` | Identifier for the deployment region/datacenter. Required |
 | `curatorFramework` | `CuratorFramework` | ZooKeeper client for leader election. Required |
-| `settings` | `IgnisMQSettings` | Worker-pool size and the metrics switch. Optional; defaults to `IgnisMQSettings.defaults()` |
+| `settings` | `IgnisMQSettings` | Worker pool, metrics, registry cache, consumer backoff, Magazine tuning and queue-depth intervals (see [IgnisMQSettings](api/configuration.md#ignismqsettings)). Optional; defaults to `IgnisMQSettings.defaults()` |
 
 !!! note "One method, not five"
     The four required fields are `@NonNull` on the builder, so omitting one throws at startup rather

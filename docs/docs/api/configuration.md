@@ -16,7 +16,7 @@ The `IgnisMQManager` is the primary entry point. Every parameter except `setting
 | `meterRegistry`    | `MeterRegistry`    | Micrometer registry for publishing ignisMQ and Magazine timers and counters.                                       |
 | `curatorFramework` | `CuratorFramework` | Apache Curator client for ZooKeeper-based leader election.                                                         |
 | `farmId`           | `String`           | Deployment or datacenter identifier. Used as a prefix in Aerospike set names. Not used in metric names - meters are tagged, and neither identifier is a tag. |
-| `settings`         | `IgnisMQSettings`  | Worker-pool size and the metrics switch. **Optional** — `null` means `IgnisMQSettings.defaults()`.                 |
+| `settings`         | `IgnisMQSettings`  | Worker pool, metrics, registry, consumer, Magazine and queue-depth settings. **Optional** — `null` means `IgnisMQSettings.defaults()`.                 |
 
 An eight-parameter form additionally takes a `StorageClient` before `curatorFramework`, for callers who want to share one database connection. The caller keeps ownership of a client passed this way, so `stop()` leaves it open.
 
@@ -49,6 +49,41 @@ Process-wide tunables, passed as the manager's last constructor argument. `null`
 | `workerThreads` | `int` | `256` | Ceiling on threads running consumers and shovels, and on those running message handlers. Size it as **concurrently active queues x their concurrency**, not as total configured consumers. |
 | `metricsEnabled` | `boolean` | `true` | When false, every `ignismq.*` meter becomes a no-op — and so do Magazine's `magazine.*` meters. |
 | `perQueueStorageMetrics` | `boolean` | `false` | When false, Magazine's `magazine.*` meters are folded into `magazine=main` and `magazine=sideline` for the whole process rather than kept per queue. Turn on to find which queue drives storage load. `ignismq.*` meters are per queue either way. |
+| `registry` | `RegistryConfig` | see below | Queue-registry listing cache and retries. |
+| `consumer` | `ConsumerConfig` | see below | Consumer pause after a transient storage failure. |
+| `magazine` | `MagazineConfig` | see below | Magazine storage tuning for every queue. |
+| `queueDepthMetrics` | `QueueDepthMetricsConfig` | see below | Leader-computed, shared queue depth. Always on. |
+
+### RegistryConfig
+
+| Field | Default | Description |
+|---|---|---|
+| `cacheMs` | `30000` | How long a queue listing (a secondary-index query) is reused. Concurrent callers share one query. A local write updates that queue in the cache at once; a change made on another instance is seen at most this late. |
+| `maxAttempts` | `2` | Attempts per registry call, the first included. Independent of the application's Aerospike `retries`. |
+| `retryMinDelayMs` / `retryMaxDelayMs` | `50` / `150` | Random wait between attempts. |
+
+### ConsumerConfig
+
+| Field | Default | Description |
+|---|---|---|
+| `busyPauseMinTicks` / `busyPauseMaxTicks` | `1` / `3` | After a transient storage failure (KEY_BUSY, timeout, retries exhausted) the queue's polls on this instance pause for a random number of consumer ticks (1 s each) in this range. Logged as one WARN per minute per queue, counted as `ignismq.poll{result=busy}`. |
+
+### MagazineConfig
+
+| Field | Default | Description |
+|---|---|---|
+| `activeShardRefreshSeconds` / `activeShardRefreshJitterPercent` | `8` / `50` | Active-shard refresh, landing within 4-12 s. The main idle read-load lever, and the worst-case wake-up delay on an idle queue. |
+| `fireHistoryEnabled` / `fireHistoryEntries` | `true` / `32` | Delivery-time checkpoints the sweeper relies on. Disabling them leaves the sweeper blind. |
+| `inFlightWriteWaitMs` | `1000` | How long a consumer waits on a claimed slot whose write is still in flight. |
+| `retry` | 3 attempts, 20-200 ms | Magazine's retry of transient Aerospike failures (capped exponential backoff, full jitter). |
+| `metadataMode` | `POINTERS_ONLY` | Applies only to magazines created from now on; an existing queue keeps its own. Every instance must run Magazine 2.0.2+ before the first such queue is created. |
+
+### QueueDepthMetricsConfig
+
+| Field | Default | Minimum | Description |
+|---|---|---|---|
+| `publishIntervalMs` | `60000` | `10000` | How often the leader reads every queue's metadata and writes the shared snapshot. |
+| `readIntervalMs` | `20000` | `5000` | How often every instance re-reads the snapshot (one key while it fits one chunk of 500 queues). |
 
 ```java
 IgnisMQSettings.builder()

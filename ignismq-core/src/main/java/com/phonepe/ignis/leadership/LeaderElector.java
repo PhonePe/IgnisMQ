@@ -85,6 +85,10 @@ public class LeaderElector implements LeaderSelectorListener {
     }
 
 
+    public boolean isLeader() {
+        return leader.get();
+    }
+
     @Override
     public void takeLeadership(final CuratorFramework curatorFramework) throws Exception {
         leader.set(true);

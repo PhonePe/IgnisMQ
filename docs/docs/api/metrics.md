@@ -89,8 +89,10 @@ values are deliberately narrow, because they imply different fixes:
 
 ## Queue state
 
-Gauges, refreshed together from one cached snapshot so that a dashboard scrape does not turn into a
-metadata read per queue per meter.
+Gauges, served from one cluster-wide snapshot. The leader reads every queue's metadata every
+`queueDepthMetrics.publishIntervalMs` (60 s) and writes one record; every instance re-reads that
+record every `readIntervalMs` (20 s). A scrape never reads storage. Exported by the **leader only**,
+so each queue appears once: aggregate with `max`, not `sum`, to ride over a leader change.
 
 | Meter | Measures |
 |---|---|
@@ -157,4 +159,4 @@ Dropwizard-native gauge:
 
 | Metric | Notes |
 |---|---|
-| `ignis.queue.stats` | Cached for 3 minutes, because each load issues metadata reads per queue |
+| `ignis.queue.stats` | The shared depth snapshot, on every instance; no storage read per scrape |

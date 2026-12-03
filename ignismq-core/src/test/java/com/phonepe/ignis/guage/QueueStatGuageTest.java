@@ -17,7 +17,9 @@
 package com.phonepe.ignis.guage;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.phonepe.ignis.IQueue;
 import com.phonepe.ignis.IgnisMQManager;
+import com.phonepe.ignis.MagazineQueue;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.entity.QueueEntity;
@@ -77,7 +79,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
         messageHandlerMap.put("handler", new AbstractMap.SimpleEntry<>(String.class, new TestMessageHandler()));
         ignisMQManager.initialiseMessageHandlers(messageHandlerMap);
 
-        QueueStatGuage guage = new QueueStatGuage(queueService, ignisMQManager::getAllQueues);
+        QueueStatGuage guage = new QueueStatGuage(ignisMQManager::getAllQueues);
         doReturn(Collections.emptyMap()).when(queueService).getQueues(true);
 
         var result = guage.get();
@@ -97,7 +99,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
         dbQueues.put("QUEUE_1", QueueEntity.builder().active(true).build());
         doReturn(dbQueues).when(queueService).getQueues(true);
 
-        QueueStatGuage guage = new QueueStatGuage(queueService, ignisMQManager::getAllQueues);
+        QueueStatGuage guage = new QueueStatGuage(ignisMQManager::getAllQueues);
         var result = guage.get();
         assertNotNull(result);
         assertEquals(1, result.size());
@@ -105,29 +107,57 @@ class QueueStatGuageTest extends AerospikeTestBase {
     }
 
     @Test
-    void testLoadValueException() {
-        QueueStatGuage guage = new QueueStatGuage(queueService, ignisMQManager::getAllQueues);
-        doThrow(new RuntimeException("error")).when(queueService).getQueues(true);
+    void testAFailureIsThrownNotReportedAsEmpty() {
+        final QueueStatGuage guage = new QueueStatGuage(() -> {
+            throw new RuntimeException("error");
+        });
 
-        var result = guage.get();
-        assertNotNull(result);
-        assertTrue(result.isEmpty());
+        assertThrows(RuntimeException.class, guage::get);
+    }
+
+    /** A blip on one queue must not wipe the depth of the others. */
+    @Test
+    void testOneUnreadableQueueIsLeftOutAndTheRestReported() throws Exception {
+        final MagazineQueue<?> broken = brokenQueue("QUEUE_BROKEN");
+        ignisMQManager.createQueue(RequestFactory.createQueueRequest("QUEUE_OK", "handler"));
+        final Map<String, IQueue<?>> held = Map.of("QUEUE_BROKEN", broken,
+                "QUEUE_OK", ignisMQManager.getQueue("QUEUE_OK"));
+
+        final var stats = new QueueStatGuage(() -> held).get();
+
+        assertEquals(1, stats.size());
+        assertEquals("QUEUE_OK", stats.get(0).getName());
     }
 
     @Test
-    void testLoadValueQueueInDbNotInCache() {
+    void testNoReadableQueueThrowsSoThePreviousSnapshotIsKept() throws Exception {
+        final MagazineQueue<?> broken = brokenQueue("QUEUE_BROKEN");
+
+        assertThrows(IllegalStateException.class,
+                () -> new QueueStatGuage(() -> Map.of("QUEUE_BROKEN", broken)).get());
+    }
+
+    private MagazineQueue<?> brokenQueue(final String name) throws Exception {
         Map<String, Map.Entry<Class, MessageHandler>> messageHandlerMap = new HashMap<>();
         messageHandlerMap.put("handler", new AbstractMap.SimpleEntry<>(String.class, new TestMessageHandler()));
         ignisMQManager.initialiseMessageHandlers(messageHandlerMap);
+        ignisMQManager.createQueue(RequestFactory.createQueueRequest(name, "handler"));
+        final MagazineQueue<?> broken = spy((MagazineQueue<?>) ignisMQManager.getQueue(name));
+        doThrow(new IllegalStateException("aerospike blip")).when(broken).getMetaData();
+        return broken;
+    }
 
-        QueueStatGuage guage = new QueueStatGuage(queueService, ignisMQManager::getAllQueues);
-        Map<String, QueueEntity> dbQueues = new HashMap<>();
-        dbQueues.put("QUEUE_1", QueueEntity.builder().active(true).build());
-        doReturn(dbQueues).when(queueService).getQueues(true);
+    /** IGN-4: depth comes from the queues held here, not from a registry (secondary-index) query. */
+    @Test
+    void testNoRegistryQuery() throws Exception {
+        Map<String, Map.Entry<Class, MessageHandler>> messageHandlerMap = new HashMap<>();
+        messageHandlerMap.put("handler", new AbstractMap.SimpleEntry<>(String.class, new TestMessageHandler()));
+        ignisMQManager.initialiseMessageHandlers(messageHandlerMap);
+        ignisMQManager.createQueue(RequestFactory.createQueueRequest("QUEUE_HELD", "handler"));
+        clearInvocations(queueService);
 
-        var result = guage.get();
-        assertNotNull(result);
-        assertTrue(result.isEmpty());
+        assertEquals(1, new QueueStatGuage(ignisMQManager::getAllQueues).get().size());
+        verify(queueService, never()).getQueues(anyBoolean());
     }
 
     @Test
@@ -141,7 +171,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
         dbQueues.put("QUEUE_READS", QueueEntity.builder().active(true).build());
         doReturn(dbQueues).when(queueService).getQueues(true);
 
-        QueueStatGuage guage = new QueueStatGuage(queueService, ignisMQManager::getAllQueues);
+        QueueStatGuage guage = new QueueStatGuage(ignisMQManager::getAllQueues);
         guage.get(); // warm active-shard discovery so it does not pollute the measured refresh
 
         final double before = metadataBatchReads();
@@ -163,15 +193,15 @@ class QueueStatGuageTest extends AerospikeTestBase {
         dbQueues.put("QUEUE_UNCONSUMED", QueueEntity.builder().active(true).build());
         doReturn(dbQueues).when(queueService).getQueues(true);
 
-        var stat = new QueueStatGuage(queueService, ignisMQManager::getAllQueues).get().get(0);
+        var stat = new QueueStatGuage(ignisMQManager::getAllQueues).get().get(0);
         assertEquals(2L, stat.getPublished());
         assertEquals(2L, stat.getUnConsumed());
         assertEquals(stat.getPublished() - stat.getConsumed(), stat.getUnConsumed());
     }
 
     /**
-     * The gauge reports the intersection of "active in storage" and "held by this process", so a
-     * record it emits is active by construction. The flag was nevertheless left unwritten, which
+     * The gauge reports the queues held by this process, which the watcher keeps to the active
+     * ones, so a record it emits is active by construction. The flag was nevertheless left unwritten, which
      * made it read false on every queue the bundle published.
      */
     @Test
@@ -186,7 +216,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
         dbQueues.put("QUEUE_ACTIVE_FLAG", QueueEntity.builder().active(true).build());
         doReturn(dbQueues).when(queueService).getQueues(true);
 
-        var stat = new QueueStatGuage(queueService, ignisMQManager::getAllQueues).get().get(0);
+        var stat = new QueueStatGuage(ignisMQManager::getAllQueues).get().get(0);
         assertTrue(stat.isActive(), "a queue the gauge reports on is active by construction");
     }
 

@@ -17,6 +17,7 @@
 package com.phonepe.ignis.service;
 
 import com.phonepe.ignis.entity.QueueEntity;
+import com.phonepe.ignis.metric.QueueStatsStore;
 
 import java.util.Map;
 import java.util.Optional;
@@ -24,7 +25,7 @@ import java.util.Optional;
 /**
  * @author shantanu.tiwari
  */
-public sealed interface QueueService permits AerospikeQueueService {
+public sealed interface QueueService extends QueueStatsStore permits AerospikeQueueService {
     boolean exists(final String name);
 
     Optional<QueueEntity> get(final String name);

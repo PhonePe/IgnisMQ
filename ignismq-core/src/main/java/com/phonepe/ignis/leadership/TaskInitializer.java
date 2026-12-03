@@ -49,7 +49,7 @@ public class TaskInitializer {
     private final String clientId;
     private final BaseStorage storage;
     private final StorageClient client;
-    private LeaderElector leaderElector;
+    private volatile LeaderElector leaderElector;
     private ScheduledTask sweeperTask;
     private final String farmId;
     private final IgnisSchedulerCommands scheduler;
@@ -100,6 +100,11 @@ public class TaskInitializer {
         leaderElector = new LeaderElector(clientId, curatorFramework, workers);
         leaderElector.start();
         scheduleSweeperTask(sweeper);
+    }
+
+    public boolean isLeader() {
+        final LeaderElector elector = leaderElector;
+        return Objects.nonNull(elector) && elector.isLeader();
     }
 
     /**

@@ -156,6 +156,23 @@ it will now corrupt the message. Handlers that simply used the value need no cha
 A literal `int.class` queue was separately broken — it threw `ClassCastException` on every message,
 while boxed `Integer` always worked — and now behaves as `Integer.class` already did.
 
+## Aerospike load: defaults that changed
+
+All tunable through `IgnisMQSettings` (see [configuration](api/configuration.md#ignismqsettings)).
+
+- **Queue depth is computed by the leader only** and shared through one record. `ignismq.queue.*`
+  depth gauges are exported by the leader alone: aggregate with `max`, not `sum`.
+  `getQueueStats()` no longer reads storage.
+- **Active-shard refresh is 8 s +/- 50%** (was a fixed 5 s): idle wake-up can take up to 12 s.
+- **New queues are pointers-only** (`magazine.metadataMode`). Every instance must run this version
+  before the first new queue is created: older versions never see such a queue's shards as active.
+  Existing queues keep their mode. Set `POINTERS_AND_COUNTERS` during a rolling upgrade.
+- **Registry listings are cached for 30 s** and use their own retry (2 attempts), not the
+  application's Aerospike `retries`. A queue created on another instance can take up to 30 s longer
+  to be adopted through `refreshQueues()`.
+- **KEY_BUSY and other transient failures pause a queue's polls for 1-3 s** and log one WARN per
+  minute per queue instead of an ERROR with a stack per event.
+
 ## Correctness changes you are unlikely to object to
 
 - **A message is no longer deleted when the sideline transfer failed.** In 1.x the source record was

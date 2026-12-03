@@ -34,6 +34,8 @@ import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.exception.ErrorCode;
 import com.phonepe.ignis.exception.IgnisMQException;
 import com.phonepe.ignis.entity.QueueEntity;
+import com.phonepe.ignis.metric.QueueStat;
+import com.phonepe.ignis.utils.Constants;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
@@ -64,14 +66,20 @@ public final class AerospikeQueueService implements QueueService {
     private static final String MAX_BATCH_SIZE = "maxBatchSize";
     private static final String MAX_WAIT_TIME = "maxWaitTime";
     private static final String SET_FORMAT = "%s_%s_ignis_queues";
+    private static final String STATS_SET_FORMAT = "%s_%s_ignis_stats";
+    private static final String STATS_KEY_PREFIX = "queue_depth_";
+    private static final String STATS_BIN = "stats";
+    private static final String STATS_CHUNKS_BIN = "chunks";
 
     private final IAerospikeClient client;
     private final String namespace;
     private final String setName;
+    /** Separate from the registry set, so the snapshot can never collide with a queue name. */
+    private final String statsSetName;
     private final Retryer<Object> retryer;
     /**
-     * Keyed by the active flag; Every write, even a failed one (
-     * a timed-out write may still have landed), patches just that queue in.
+     * Keyed by the active flag. Every write, even a failed one (a timed-out write may still have
+     * landed), patches just that queue in.
      */
     private final LoadingCache<Boolean, Map<String, QueueEntity>> queues;
 
@@ -83,6 +91,7 @@ public final class AerospikeQueueService implements QueueService {
         this.client = client;
         this.namespace = namespace;
         this.setName = getSetName(farmId, clientId);
+        this.statsSetName = String.format(STATS_SET_FORMAT, farmId, clientId);
         this.retryer = RetryerBuilder.newBuilder()
                 .retryIfExceptionOfType(AerospikeException.class)
                 .withStopStrategy(StopStrategies.stopAfterAttempt(config.getMaxAttempts()))
@@ -217,6 +226,68 @@ public final class AerospikeQueueService implements QueueService {
         }
     }
 
+    /**
+     * Written in chunks of {@link Constants#QUEUE_DEPTH_CHUNK_SIZE} queues so the snapshot stays
+     * under the write-block size however many queues there are. Chunk 0 carries the chunk count
+     * and is written last, so a reader never follows a count to chunks not yet written.
+     */
+    @Override
+    public void storeQueueStats(final List<QueueStat> unordered, final int ttlSeconds) {
+        // Sorted so a queue lands in the same chunk whoever publishes, even across a leader change.
+        final List<QueueStat> stats = unordered.stream()
+                .sorted(Comparator.comparing(QueueStat::getName)).toList();
+        final List<Map<String, List<Long>>> chunks = new ArrayList<>();
+        for (int from = 0; from < stats.size() || chunks.isEmpty(); from += Constants.QUEUE_DEPTH_CHUNK_SIZE) {
+            // queue -> [published, consumed, sidelined, shovelled]; unconsumed is derived on read.
+            final Map<String, List<Long>> chunk = new HashMap<>();
+            stats.subList(from, Math.min(from + Constants.QUEUE_DEPTH_CHUNK_SIZE, stats.size()))
+                    .forEach(stat -> chunk.put(stat.getName(), List.of(stat.getPublished(),
+                            stat.getConsumed(), stat.getSidelined(), stat.getShovelled())));
+            chunks.add(chunk);
+        }
+        try {
+            for (int index = chunks.size() - 1; index >= 0; index--) {
+                final Bin chunk = new Bin(STATS_BIN, chunks.get(index));
+                final Key key = statsKey(index);
+                final Bin[] bins = index == 0
+                        ? new Bin[]{chunk, new Bin(STATS_CHUNKS_BIN, chunks.size())}
+                        : new Bin[]{chunk};
+                retryer.call(() -> {
+                    client.put(createWritePolicy(ttlSeconds), key, bins);
+                    return true;
+                });
+            }
+        } catch (Exception e) {
+            throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
+        }
+    }
+
+    /** One get when the snapshot fits one chunk; a batch get of the rest otherwise. */
+    @Override
+    public List<QueueStat> getQueueStats() {
+        try {
+            final Record first = (Record) retryer.call(() -> client.get(client.getReadPolicyDefault(), statsKey(0)));
+            if (Objects.isNull(first)) {
+                return List.of();
+            }
+            final List<QueueStat> stats = new ArrayList<>();
+            addStats(first, stats);
+            final int chunks = first.getInt(STATS_CHUNKS_BIN);
+            if (chunks > 1) {
+                final Key[] keys = new Key[chunks - 1];
+                for (int index = 1; index < chunks; index++) {
+                    keys[index - 1] = statsKey(index);
+                }
+                final Record[] rest = (Record[]) retryer.call(() -> client.get(client.getBatchPolicyDefault(), keys));
+                // A chunk can expire between reads; its queues are simply missing until the next publish.
+                Arrays.stream(rest).filter(Objects::nonNull).forEach(record -> addStats(record, stats));
+            }
+            return stats;
+        } catch (Exception e) {
+            throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
+        }
+    }
+
     @Override
     public void updateSweepProgress(final String queueName, final boolean isSideline,
                                     final Map<String, Long> shardPointers, final long sweptCounter) {
@@ -288,6 +359,27 @@ public final class AerospikeQueueService implements QueueService {
                 return Collections.unmodifiableMap(patched);
             });
         }
+    }
+
+    private Key statsKey(final int chunk) {
+        return new Key(namespace, statsSetName, STATS_KEY_PREFIX + chunk);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void addStats(final Record record, final List<QueueStat> stats) {
+        final Map<String, List<Long>> chunk = (Map<String, List<Long>>) record.getMap(STATS_BIN);
+        if (Objects.isNull(chunk)) {
+            return;
+        }
+        chunk.forEach((name, values) -> stats.add(QueueStat.builder()
+                .name(name)
+                .active(true)
+                .published(values.get(0))
+                .consumed(values.get(1))
+                .unConsumed(Math.max(values.get(0) - values.get(1), 0L))
+                .sidelined(values.get(2))
+                .shovelled(values.get(3))
+                .build()));
     }
 
     private QueueEntity buildQueueEntity(final Record record) {

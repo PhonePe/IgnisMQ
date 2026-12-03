@@ -18,6 +18,7 @@ package com.phonepe.ignis;
 
 import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.config.MagazineConfig;
+import com.phonepe.ignis.config.QueueDepthMetricsConfig;
 import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.utils.Constants;
 import lombok.Builder;
@@ -60,6 +61,10 @@ public class IgnisMQSettings {
 
     @Builder.Default
     MagazineConfig magazine = MagazineConfig.builder().build();
+
+    /** Queue depth: leader-computed, shared snapshot; see {@link QueueDepthMetricsConfig}. */
+    @Builder.Default
+    QueueDepthMetricsConfig queueDepthMetrics = QueueDepthMetricsConfig.builder().build();
 
     public static IgnisMQSettings defaults() {
         return IgnisMQSettings.builder().build();

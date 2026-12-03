@@ -220,7 +220,7 @@ classDiagram
 
 | Pool | Size | Runs | Isolation rationale |
 |---|---|---|---|
-| **Control** | Fixed at 2 | Queue watcher, sweeper | The control plane. The watcher is how a queue created elsewhere becomes consumable here; the sweeper is the only thing that rescues messages from a dead consumer. Neither may be starved by the data plane it supervises |
+| **Control** | Fixed at 4 | Queue watcher, sweeper, queue-depth publish/read | The control plane. The watcher is how a queue created elsewhere becomes consumable here; the sweeper is the only thing that rescues messages from a dead consumer. Neither may be starved by the data plane it supervises |
 | **Worker** | Grows to `workerThreads` (256) | Consumers, shovels | Shovels belong here, not with the watcher: they are per-queue, configurable and do storage I/O — the same class of work as a consumer. A third pool would add threads and a knob without buying isolation that matters |
 | **Handler** | Up to `workerThreads` | User `MessageHandler` code only | The only way to bound how long a worker waits for arbitrary user code is to not run it on that thread |
 
@@ -235,6 +235,8 @@ refreshing queues while the sweeper stops recovering orphans.
 | **Shovel task** | Worker | 1 s | `timeIntervalInSecs`, default 600 s |
 | **Queue watcher** | Control | 1 min | 5 min |
 | **Sweeper** | Control | 10 min | 15 min |
+| **Queue-depth publish** (leader) | Control | 1 s | `queueDepthMetrics.publishIntervalMs`, 60 s |
+| **Queue-depth read** | Control | 1 s | `queueDepthMetrics.readIntervalMs`, 20 s |
 | **Leader election** | Its own Curator threads | — | 30 s state poll |
 | **Sweep fan-out** | Fixed pool, `PARALLEL_FACTOR = 64` | — | Per pass, across queues |
 
@@ -528,7 +530,7 @@ Full definitions, tags and semantics: **[Metrics](api/metrics.md)**. In outline:
 | `ignismq.sweep*`, `ignismq.shovel*`, `ignismq.queue.refresh`, `ignismq.queue.create` | Control plane |
 | `ignismq.pool.*` | Control and worker pool saturation |
 | `magazine.*` | Magazine's own instrumentation, tagged by operation or outcome and by `magazine=main`/`sideline` for the whole process (per queue only with `perQueueStorageMetrics`) |
-| `ignis.queue.stats` | Bundle only: a Dropwizard `CachedGauge`, 3 minute TTL |
+| `ignis.queue.stats` | Bundle only: the shared depth snapshot (leader publishes, every instance reads one key) |
 
 Every dimension is a tag rather than part of the name, so a queue is a tag value and not a new meter.
 
@@ -540,17 +542,18 @@ name. `magazine.fire.outcomes` tagged `magazine=main, outcome=delivered` is publ
 
 ```mermaid
 flowchart LR
-    A[Metrics scrape] --> B[Queue depth gauges]
-    B --> C{Snapshot fresh?}
-    C -->|Yes| D[Serve from the cached snapshot]
-    C -->|No| E[One metadata read per queue]
-    E --> F[published, consumed, unconsumed,<br/>sidelined, shovelled]
-    F --> D
+    L[Leader, every 60 s] --> M[Metadata read per held queue]
+    M --> W[Write shared snapshot<br/>chunks of 500 queues]
+    W --> R[Every instance, every 20 s:<br/>read chunk 0, batch-get the rest]
+    R --> S[In-memory snapshot]
+    S --> G[Depth gauges, leader only]
+    S --> Q[getQueueStats / ignis.queue.stats]
 ```
 
-Depth is the one value that costs a storage read, so all five gauges for a queue share a single
-refresh rather than each triggering their own. Without that, a scrape would cost one metadata read
-per queue **per meter**.
+Depth is the one value that costs a storage read, so it is computed once for the cluster: the leader
+reads every queue it holds and writes one snapshot (set `{farmId}_{clientId}_ignis_stats`, TTL three
+publish intervals); every instance reads that record. A scrape never reads storage. Leadership is
+checked on every run, so a new leader takes over publishing and the gauges within one interval.
 
 ### What happened to `commands.*`
 

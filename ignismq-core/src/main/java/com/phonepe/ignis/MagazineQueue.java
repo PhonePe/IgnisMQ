@@ -140,7 +140,9 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
         final long startNanos = System.nanoTime();
         boolean failed = false;
         try {
-            return magazine.load(mapper.writeValueAsString(message));
+            final boolean loaded = magazine.load(mapper.writeValueAsString(message));
+            pollBackoff.wake();
+            return loaded;
         } catch (RuntimeException | JsonProcessingException e) {
             failed = true;
             throw e;

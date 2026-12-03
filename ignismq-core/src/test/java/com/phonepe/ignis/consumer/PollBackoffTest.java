@@ -20,6 +20,8 @@ import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.utils.Constants;
 import org.junit.jupiter.api.Test;
 
+import java.util.OptionalInt;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class PollBackoffTest {
@@ -28,11 +30,46 @@ class PollBackoffTest {
     void pauseLastsTheConfiguredTicks() throws InterruptedException {
         final PollBackoff backoff = new PollBackoff(
                 ConsumerConfig.builder().busyPauseMinTicks(1).busyPauseMaxTicks(1).build());
-        assertFalse(backoff.paused());
+        assertFalse(backoff.paused(OptionalInt.empty()));
         backoff.pause();
-        assertTrue(backoff.paused());
+        assertTrue(backoff.paused(OptionalInt.empty()));
         Thread.sleep(Constants.DELAY_PERIOD_IN_MS + 50L);
-        assertFalse(backoff.paused());
+        assertFalse(backoff.paused(OptionalInt.empty()));
+    }
+
+    @Test
+    void idlePauseDoublesUpToTheCapAndEscalatesOncePerPause() throws InterruptedException {
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().idleMaxPauseMs(1_500L).build());
+        backoff.idle();
+        backoff.idle(); // a second consumer reporting the same pause does not escalate
+        assertTrue(backoff.paused(OptionalInt.empty()));
+        Thread.sleep(Constants.DELAY_PERIOD_IN_MS + 50L);
+        assertFalse(backoff.paused(OptionalInt.empty()));
+        backoff.idle(); // 2 s, capped at 1.5 s
+        Thread.sleep(1_000L);
+        assertTrue(backoff.paused(OptionalInt.empty()));
+        Thread.sleep(600L);
+        assertFalse(backoff.paused(OptionalInt.empty()));
+    }
+
+    @Test
+    void wakeEndsAnIdlePauseButNotABusyOne() {
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+        backoff.idle();
+        assertFalse(backoff.paused(OptionalInt.of(1)));
+        backoff.idle();
+        backoff.pause();
+        backoff.wake();
+        assertTrue(backoff.paused(OptionalInt.empty()));
+    }
+
+    @Test
+    void idleBackoffCanBeDisabled() {
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().idleMaxPauseMs(0).build());
+        backoff.idle();
+        assertFalse(backoff.paused(OptionalInt.empty()));
+        assertThrows(IllegalArgumentException.class, () -> new PollBackoff(
+                ConsumerConfig.builder().idleMaxPauseMs(-1).build()));
     }
 
     @Test

@@ -50,7 +50,7 @@ Process-wide tunables, passed as the manager's last constructor argument. `null`
 | `metricsEnabled` | `boolean` | `true` | When false, every `ignismq.*` meter becomes a no-op — and so do Magazine's `magazine.*` meters. |
 | `perQueueStorageMetrics` | `boolean` | `false` | When false, Magazine's `magazine.*` meters are folded into `magazine=main` and `magazine=sideline` for the whole process rather than kept per queue. Turn on to find which queue drives storage load. `ignismq.*` meters are per queue either way. |
 | `registry` | `RegistryConfig` | see below | Queue-registry listing cache and retries. |
-| `consumer` | `ConsumerConfig` | see below | Consumer pause after a transient storage failure. |
+| `consumer` | `ConsumerConfig` | see below | Consumer pause after a transient storage failure, and idle backoff. |
 | `magazine` | `MagazineConfig` | see below | Magazine storage tuning for every queue. |
 | `queueDepthMetrics` | `QueueDepthMetricsConfig` | see below | Leader-computed, shared queue depth. Always on. |
 
@@ -67,6 +67,7 @@ Process-wide tunables, passed as the manager's last constructor argument. `null`
 | Field | Default | Description |
 |---|---|---|
 | `busyPauseMinTicks` / `busyPauseMaxTicks` | `1` / `3` | After a transient storage failure (KEY_BUSY, timeout, retries exhausted) the queue's polls on this instance pause for a random number of consumer ticks (1 s each) in this range. Logged as one WARN per minute per queue, counted as `ignismq.poll{result=busy}`. |
+| `idleMaxPauseMs` | `32000` | A queue that finds nothing to fire pauses its polls on this instance for 1 s, doubling up to this cap. Ends on a delivered message, a local publish, or Magazine's cached active-shard count rising above 0. Since Magazine refreshes active shards only when polled, this also cuts idle refresh reads (about 4x at the default), and it is the worst-case delay before a message published on another instance is picked up here. `0` disables. |
 
 ### MagazineConfig
 

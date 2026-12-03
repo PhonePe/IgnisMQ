@@ -35,4 +35,11 @@ public class ConsumerConfig {
 
     @Builder.Default
     int busyPauseMaxTicks = Constants.DEFAULT_BUSY_PAUSE_MAX_TICKS;
+
+    /**
+     * Cap on an idle queue's poll pause: 1 s doubling up to this. Also the worst-case delay before
+     * a message published on another instance is picked up here. 0 disables.
+     */
+    @Builder.Default
+    long idleMaxPauseMs = Constants.DEFAULT_IDLE_MAX_PAUSE_IN_MS;
 }

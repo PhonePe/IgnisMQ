@@ -891,7 +891,7 @@ class MagazineConsumerTaskTest {
         consumer(backoff).run();
         consumer(backoff).run();
 
-        assertTrue(backoff.paused());
+        assertTrue(backoff.paused(OptionalInt.empty()));
         verify(magazine, times(1)).fire();
     }
 
@@ -903,8 +903,57 @@ class MagazineConsumerTaskTest {
         consumer(backoff).run();
         consumer(backoff).run();
 
-        assertFalse(backoff.paused());
+        assertFalse(backoff.paused(OptionalInt.empty()));
         verify(magazine, times(2)).fire();
+    }
+
+    @Test
+    void testAnIdleQueuePausesUntilWoken() {
+        when(magazine.fire()).thenReturn(null);
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+
+        consumer(backoff).run();
+        consumer(backoff).run();
+        verify(magazine, times(1)).fire();
+
+        backoff.wake();
+        consumer(backoff).run();
+        verify(magazine, times(2)).fire();
+    }
+
+    @Test
+    void testActiveShardsEndTheIdlePause() {
+        when(magazine.fire()).thenReturn(null);
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+        consumer(backoff).run();
+
+        when(magazine.activeFireShardCount()).thenReturn(OptionalInt.of(0));
+        consumer(backoff).run();
+        verify(magazine, times(1)).fire();
+
+        when(magazine.activeFireShardCount()).thenReturn(OptionalInt.of(2));
+        consumer(backoff).run();
+        verify(magazine, times(2)).fire();
+    }
+
+    @Test
+    void testADeliveryDoesNotLeaveTheQueueIdle() {
+        when(magazine.fire()).thenReturn(MagazineData.<String>builder().data("\"m\"").build(), (MagazineData<String>) null);
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+
+        consumer(backoff).run();
+
+        assertFalse(backoff.paused(OptionalInt.empty()));
+    }
+
+    @Test
+    void testAFailedRunIsNotIdle() {
+        when(magazine.fire()).thenThrow(new MagazineException(ErrorCode.INTERNAL_ERROR, "boom", null));
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+
+        consumer(backoff).run();
+
+        assertFalse(backoff.paused(OptionalInt.empty()));
     }
 
     private MagazineConsumerTask<String> consumer(final PollBackoff backoff) {

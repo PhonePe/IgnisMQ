@@ -84,6 +84,7 @@ public class Constants {
     // Poll pause after a transient storage failure, in consumer ticks (DELAY_PERIOD_IN_MS).
     public static final int DEFAULT_BUSY_PAUSE_MIN_TICKS = 1;
     public static final int DEFAULT_BUSY_PAUSE_MAX_TICKS = 3;
+    public static final long DEFAULT_IDLE_MAX_PAUSE_IN_MS = 32_000L;
     public static final long BUSY_WARN_INTERVAL_IN_MS = 60_000L;
     // Bound on cause-chain walks, so a cyclic chain cannot loop.
     public static final int MAX_CAUSE_DEPTH = 5;

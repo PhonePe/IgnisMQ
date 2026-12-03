@@ -218,8 +218,10 @@ public final class IgnisMQManager {
     /**
      * This function is to stop the consumers and shovel tasks and remove queue from active queues.
      * <p>
-     * Caution: Use this function carefully, once queue is deactivated, there is no option to activate again.
-     * And queue will be completely deactivated once refresh job is completed.
+     * Irreversible: there is no way to activate the queue again, and a queue of the same name
+     * cannot be created while the deactivated record exists. Stops here at once; other instances
+     * stop on their next watcher pass (up to {@link Constants#REFRESH_INTERVAL_IN_MS}), so they may
+     * consume until then. Unconsumed messages are not delivered afterwards.
      *
      * @param queueName: Name of the queue to be deleted
      */

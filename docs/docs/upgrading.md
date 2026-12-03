@@ -163,7 +163,10 @@ All tunable through `IgnisMQSettings` (see [configuration](api/configuration.md#
 - **Queue depth is computed by the leader only** and shared through one record. `ignismq.queue.*`
   depth gauges are exported by the leader alone: aggregate with `max`, not `sum`.
   `getQueueStats()` no longer reads storage.
-- **Active-shard refresh is 8 s +/- 50%** (was a fixed 5 s): idle wake-up can take up to 12 s.
+- **Active-shard refresh is 8 s +/- 50%** (was a fixed 5 s).
+- **Idle queues back off** (`consumer.idleMaxPauseMs`, 32 s): a message published on another
+  instance into a drained queue can take up to ~33 s to be picked up (was up to ~12 s). A local
+  publish wakes the queue at once. Set `0` for the old behaviour.
 - **New queues are pointers-only** (`magazine.metadataMode`). Every instance must run this version
   before the first new queue is created: older versions never see such a queue's shards as active.
   Existing queues keep their mode. Set `POINTERS_AND_COUNTERS` during a rolling upgrade.

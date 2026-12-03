@@ -56,6 +56,9 @@ public final class MagazineConsumerTask<M> implements Runnable {
     private final long handlerTimeoutMillis;
     private final QueueMeters meters;
     private final PollBackoff backoff;
+    // Per run: messages fired, and whether the last poll was answered "nothing to fire".
+    private int fired;
+    private boolean drained;
 
     public MagazineConsumerTask(final Magazine<String> magazine,
                                 final Magazine<String> sidelineMagazine,
@@ -88,9 +91,11 @@ public final class MagazineConsumerTask<M> implements Runnable {
 
     @Override
     public void run() {
-        if (backoff.paused()) {
+        if (backoff.paused(magazine.activeFireShardCount())) {
             return;
         }
+        fired = 0;
+        drained = false;
         try {
             log.debug("Started consumer for queue {}", magazine.getMagazineIdentifier());
             final long startTime = System.currentTimeMillis();
@@ -105,6 +110,9 @@ public final class MagazineConsumerTask<M> implements Runnable {
             log.error("Fatal!!! Consumer task interrupted for queue {}", magazine.getMagazineIdentifier(), e);
         } catch (Exception e) {
             log.error("Fatal!!! Error running consumer task...", e);
+        }
+        if (fired == 0 && drained) {
+            backoff.idle();
         }
     }
 
@@ -203,24 +211,32 @@ public final class MagazineConsumerTask<M> implements Runnable {
         return true;
     }
 
+    /** @return the next message, or null when there is none or the fire failed. */
     private MagazineData<String> fireFromMagazine() {
+        drained = false;
         try {
             final MagazineData<String> magazineData = magazine.fire();
             if (Objects.isNull(magazineData)) {
-                meters.polled(false);
-                return null;
+                return nothingToFire();
             }
             meters.polled(true);
+            fired++;
+            backoff.wake();
             return magazineData;
         } catch (MagazineException e) {
             if (e.getErrorCode().equals(ErrorCode.NOTHING_TO_FIRE)) {
-                meters.polled(false);
-                return null;
+                return nothingToFire();
             }
             logExceptionInFiring(e);
         } catch (Exception e) {
             logExceptionInFiring(e);
         }
+        return null;
+    }
+
+    private MagazineData<String> nothingToFire() {
+        meters.polled(false);
+        drained = true;
         return null;
     }
 

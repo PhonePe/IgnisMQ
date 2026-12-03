@@ -17,6 +17,7 @@
 package com.phonepe.ignis.sweep;
 
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.utils.Utils;
 import com.phonepe.ignis.service.QueueService;
 import com.phonepe.ignis.entity.QueueEntity;
@@ -45,10 +46,11 @@ public class Sweeper implements Runnable, LoadBalancer {
     public Sweeper(final QueueService queueService, final String clientId,
                    final BaseStorage storage, final StorageClient client,
                    final String farmId, final IgnisMetrics metrics,
-                   final MagazineRegistry magazineRegistry) {
+                   final MagazineRegistry magazineRegistry,
+                   final MagazineConfig magazineConfig) {
         this.queueService = queueService;
         this.queueSweeper = new QueueSweeper(queueService, clientId, storage, client, farmId,
-                metrics, magazineRegistry);
+                metrics, magazineRegistry, magazineConfig);
     }
 
     @Override

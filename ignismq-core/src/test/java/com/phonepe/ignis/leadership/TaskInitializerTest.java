@@ -17,6 +17,7 @@
 package com.phonepe.ignis.leadership;
 
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.scheduler.IgnisSchedulerCommands;
 import com.phonepe.ignis.service.AerospikeQueueService;
@@ -167,13 +168,13 @@ class TaskInitializerTest extends AerospikeTestBase {
     void testMetricsAreRequired() {
         assertThrows(NullPointerException.class,
                 () -> new TaskInitializer(curatorFramework, queueService, CLIENT_ID, storage, storageClient,
-                        FARM_ID, null, null, null));
+                        FARM_ID, null, null, null, MagazineConfig.builder().build()));
     }
 
     private TaskInitializer newTaskInitializer(final IgnisSchedulerCommands scheduler) {
         final TaskInitializer taskInitializer = new TaskInitializer(curatorFramework, queueService,
                 CLIENT_ID, storage, storageClient, FARM_ID,
-                new IgnisMetrics(new SimpleMeterRegistry()), scheduler, null);
+                new IgnisMetrics(new SimpleMeterRegistry()), scheduler, null, MagazineConfig.builder().build());
         taskInitializers.add(taskInitializer);
         return taskInitializer;
     }

@@ -24,6 +24,7 @@ import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.ShardDepth;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.ConsumerConfig;
+import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.consumer.MagazineConsumerTask;
 import com.phonepe.ignis.consumer.PollBackoff;
 import com.phonepe.ignis.exception.ErrorCode;
@@ -97,7 +98,8 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
             final HandlerExecutor handlerExecutor,
             final MeterRegistry meterRegistry,
             final IgnisMetrics metrics,
-            final ConsumerConfig consumerConfig) {
+            final ConsumerConfig consumerConfig,
+            final MagazineConfig magazineConfig) {
         this.meters = new QueueMeters(metrics, queueName);
         this.pollBackoff = new PollBackoff(consumerConfig);
         this.messageHandler = messageHandler;
@@ -113,7 +115,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
         // Caffeine caches held for the lifetime of the queue, and bought nothing.
         final BaseMagazineStorage<String> magazineStorage = storage.accept(new MagazineStorageVisitor(
                 clientId, recordTtlInSeconds, metaDataTtlInSeconds, client, queueShards, farmId,
-                meterRegistry, sweepDurationInMillis));
+                meterRegistry, sweepDurationInMillis, magazineConfig));
         this.magazine = Magazine.<String>builder()
                 .baseMagazineStorage(magazineStorage)
                 .magazineIdentifier(queueName)

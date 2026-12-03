@@ -19,6 +19,7 @@ package com.phonepe.ignis.sweep;
 import com.phonepe.ignis.storage.MagazineStorageVisitor;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.common.MagazineRegistry;
+import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.service.QueueService;
@@ -81,6 +82,7 @@ public final class QueueSweeper {
     private final IgnisMetrics metrics;
     /** Optional: null means always build, which is what a standalone sweeper does. */
     private final MagazineRegistry magazineRegistry;
+    private final MagazineConfig magazineConfig;
 
     public QueueSweeper(final QueueService queueService,
                         final String clientId,
@@ -88,8 +90,10 @@ public final class QueueSweeper {
                         final StorageClient client,
                         final String farmId,
                         final IgnisMetrics metrics,
-                        final MagazineRegistry magazineRegistry) {
+                        final MagazineRegistry magazineRegistry,
+                        final MagazineConfig magazineConfig) {
         this.magazineRegistry = magazineRegistry;
+        this.magazineConfig = Objects.requireNonNull(magazineConfig, "magazineConfig");
         this.queueService = queueService;
         this.clientId = clientId;
         this.storage = storage;
@@ -343,7 +347,7 @@ public final class QueueSweeper {
                 clientId, queueEntity.getMessageExpiry(),
                 queueEntity.getQueueExpiry() * Constants.TTL_FACTOR_FOR_QUEUE_EXPIRY,
                 client, queueEntity.getShards(), farmId, metrics.transientStorageRegistry(),
-                queueEntity.getSweepDuration()));
+                queueEntity.getSweepDuration(), magazineConfig));
     }
 
     private static Magazine<String> magazine(final BaseMagazineStorage<String> magazineStorage,

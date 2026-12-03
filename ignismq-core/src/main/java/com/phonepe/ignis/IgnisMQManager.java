@@ -24,6 +24,7 @@ import com.phonepe.ignis.common.MagazineRegistry;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.ConsumerConfig;
+import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.exception.ErrorCode;
@@ -78,6 +79,7 @@ public final class IgnisMQManager {
     private final QueueRefresher queueRefresher;
     private final IgnisSchedulers schedulers;
     private final ConsumerConfig consumerConfig;
+    private final MagazineConfig magazineConfig;
 
     /**
      * The manager builds a storage client and closes it on {@link #stop()}.
@@ -103,6 +105,7 @@ public final class IgnisMQManager {
         this.mapper = mapper;
         this.farmId = farmId;
         this.consumerConfig = effective.getConsumer();
+        this.magazineConfig = effective.getMagazine();
         this.schedulers = new IgnisSchedulers(effective.getWorkerThreads());
         // Built before any queue or storage, so the storage-meter filter applies to every one of them.
         this.metrics = new IgnisMetrics(
@@ -120,12 +123,12 @@ public final class IgnisMQManager {
 
         this.taskInitializer = new TaskInitializer(curatorFramework, queueService, clientId,
                 storage, this.storageClient, farmId, metrics, schedulers.getControl(),
-                this::lookupMagazines);
+                this::lookupMagazines, magazineConfig);
         this.queueStatGuage = new QueueStatGuage(queueService, this::getAllQueues);
         this.queueDepthMetrics = new QueueDepthMetrics(metrics, queueStatGuage,
                 Constants.QUEUE_DEPTH_REFRESH_IN_MS);
         this.queueSweeper = new QueueSweeper(queueService, clientId, storage, this.storageClient,
-                farmId, metrics, this::lookupMagazines);
+                farmId, metrics, this::lookupMagazines, magazineConfig);
         this.queueRefresher = new QueueRefresher(queueService, new ManagedQueues());
         scheduleWatcher();
     }
@@ -406,7 +409,7 @@ public final class IgnisMQManager {
                 storageClient, storage, concurrency, messageHandlers.get(messageHandlerType).getValue(),
                 shovelConfig, mapper, messageHandlers.get(messageHandlerType).getKey(),
                 batchingConfig, sweepDurationInMillis, handlerTimeoutInMillis, schedulers.getWorker(),
-                schedulers.getHandler(), meterRegistry, metrics, consumerConfig
+                schedulers.getHandler(), meterRegistry, metrics, consumerConfig, magazineConfig
         );
     }
 

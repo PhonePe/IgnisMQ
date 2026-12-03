@@ -17,6 +17,7 @@
 package com.phonepe.ignis.sweep;
 
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.service.AerospikeQueueService;
@@ -46,7 +47,7 @@ class SweeperTest extends AerospikeTestBase {
         when(storageClient.getClient()).thenReturn(aerospikeClient);
         storage = (AerospikeStorage) createBaseStorage();
         sweeper = new Sweeper(queueService, CLIENT_ID, storage, storageClient, FARM_ID,
-                new IgnisMetrics(meterRegistry), null);
+                new IgnisMetrics(meterRegistry), null, MagazineConfig.builder().build());
     }
 
     @Test
@@ -107,7 +108,7 @@ class SweeperTest extends AerospikeTestBase {
         // Re-spy the service
         queueService = spy(createQueueService());
         sweeper = new Sweeper(queueService, CLIENT_ID, storage, storageClient, FARM_ID,
-                new IgnisMetrics(meterRegistry), null);
+                new IgnisMetrics(meterRegistry), null, MagazineConfig.builder().build());
         sweeper.activate();
 
         sweeper.run();

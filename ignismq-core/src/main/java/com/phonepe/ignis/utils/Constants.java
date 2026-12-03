@@ -104,7 +104,6 @@ public class Constants {
     /** How long a worker waits for a handler thread before the batch is refused. */
     public static final long HANDLER_SATURATION_GRACE_IN_MS = 1_000L;
 
-    public static final int ACTIVE_SHARD_REFRESH_SECONDS = 5;
 
     public static final boolean DEFAULT_METRICS_ENABLED = true;
 

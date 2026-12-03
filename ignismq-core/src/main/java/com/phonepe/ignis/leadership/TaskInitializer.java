@@ -19,6 +19,7 @@ package com.phonepe.ignis.leadership;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.common.LoadBalancer;
 import com.phonepe.ignis.common.MagazineRegistry;
+import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.scheduler.IgnisSchedulerCommands;
 import com.phonepe.ignis.scheduler.ScheduledTask;
@@ -42,6 +43,7 @@ public class TaskInitializer {
     public static final int DELAY_FOR_SWEEPER_TASK = 15 * 60 * 1000; // 15 minutes
     private static final int INITIAL_DELAY_FOR_SWEEPER_TASK = 10 * 60 * 1000; // 10 minutes
 
+    private final MagazineConfig magazineConfig;
     private final CuratorFramework curatorFramework;
     private final QueueService queueService;
     private final String clientId;
@@ -66,8 +68,10 @@ public class TaskInitializer {
                            final String farmId,
                            final IgnisMetrics metrics,
                            final IgnisSchedulerCommands scheduler,
-                           final MagazineRegistry magazineRegistry) {
+                           final MagazineRegistry magazineRegistry,
+                           final MagazineConfig magazineConfig) {
         this.magazineRegistry = magazineRegistry;
+        this.magazineConfig = Objects.requireNonNull(magazineConfig, "magazineConfig");
         this.ownsScheduler = Objects.isNull(scheduler);
         // Standalone, this is the control plane in its own right, so it gets the control pool's
         // fixed shape rather than a growable worker pool it would never grow.
@@ -91,7 +95,7 @@ public class TaskInitializer {
         }
 
         final Sweeper sweeper = new Sweeper(queueService, clientId, storage, client, farmId,
-                metrics, magazineRegistry);
+                metrics, magazineRegistry, magazineConfig);
         final Map<Integer, Set<LoadBalancer>> workers = Map.of(1, Set.of(sweeper));
         leaderElector = new LeaderElector(clientId, curatorFramework, workers);
         leaderElector.start();

@@ -18,10 +18,12 @@ package com.phonepe.ignis.storage;
 
 import com.aerospike.client.IAerospikeClient;
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.utils.Utils;
 import com.phonepe.magazine.core.BaseMagazineStorage;
 import com.phonepe.magazine.entity.MagazineScope;
+import com.phonepe.magazine.entity.MagazineSettings;
 import com.phonepe.magazine.impl.aerospike.AerospikeStorageConfig;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.AllArgsConstructor;
@@ -43,6 +45,7 @@ public final class MagazineStorageVisitor implements StorageVisitor<BaseMagazine
     private final String farmId;
     private final MeterRegistry meterRegistry;
     private final long sweepDurationInMillis;
+    private final MagazineConfig config;
 
     @Override
     public BaseMagazineStorage<String> visit(final AerospikeStorage storage) {
@@ -55,19 +58,18 @@ public final class MagazineStorageVisitor implements StorageVisitor<BaseMagazine
                         .shards(shards)
                         .recordTtl(recordTtlInSeconds)
                         .metaDataTtl(metaDataTtlInSeconds)
-                        // Delivery-time watermarking. Every magazine ignisMQ builds records it,
-                        // including the ones the consumers hold: checkpoints are written from
-                        // Magazine's own active-shard refresh, so a magazine that is only
-                        // published to and consumed from is exactly the one that must be
-                        // recording. Switching it on only for the sweeper's own handles would
-                        // leave nothing for the sweeper to read.
-                        // Explicit, not inherited: this is the worst-case publish-to-consume
-                        // delay on an idle queue and the cadence at which delivery-time
-                        // checkpoints are recorded. See the constant.
-                        .activeShardRefreshSeconds(Constants.ACTIVE_SHARD_REFRESH_SECONDS)
-                        .fireHistoryEnabled(true)
+                        // Delivery-time watermarking: checkpoints are written from Magazine's own
+                        // active-shard refresh, so every magazine ignisMQ builds records them.
+                        .activeShardRefreshSeconds(config.getActiveShardRefreshSeconds())
+                        .activeShardRefreshJitterPercent(config.getActiveShardRefreshJitterPercent())
+                        .fireHistoryEnabled(config.isFireHistoryEnabled())
                         .fireHistoryWindowSeconds(Utils.fireHistoryWindowSeconds(sweepDurationInMillis))
-                        .fireHistoryEntries(Constants.FIRE_HISTORY_ENTRIES)
+                        .fireHistoryEntries(config.getFireHistoryEntries())
+                        .inFlightWriteWaitMs(config.getInFlightWriteWaitMs())
+                        .retry(config.getRetry())
+                        // Creation-time only: Magazine persists the mode with a new magazine and an
+                        // existing one keeps its own, whatever is passed here.
+                        .settings(MagazineSettings.builder().metadataMode(config.getMetadataMode()).build())
                         .build())
                 .aerospikeClient((IAerospikeClient) client.getClient())
                 .enableDeDupe(false)

@@ -17,6 +17,7 @@
 package com.phonepe.ignis;
 
 import com.phonepe.ignis.config.ConsumerConfig;
+import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.utils.Constants;
 import lombok.Builder;
@@ -56,6 +57,9 @@ public class IgnisMQSettings {
     /** Consumer polling, e.g. the pause after a transient storage failure. */
     @Builder.Default
     ConsumerConfig consumer = ConsumerConfig.builder().build();
+
+    @Builder.Default
+    MagazineConfig magazine = MagazineConfig.builder().build();
 
     public static IgnisMQSettings defaults() {
         return IgnisMQSettings.builder().build();

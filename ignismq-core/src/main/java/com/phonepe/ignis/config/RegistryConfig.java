@@ -37,6 +37,13 @@ public class RegistryConfig {
     @Builder.Default
     long cacheMs = Constants.DEFAULT_REGISTRY_CACHE_IN_MS;
 
+    /**
+     * How long one queue's registry read, found or not, is reused when {@code getQueue} misses the
+     * local map. Bounds repeated lookups of a wrong name to one read per name per this interval.
+     */
+    @Builder.Default
+    long lookupCacheMs = Constants.DEFAULT_REGISTRY_LOOKUP_CACHE_IN_MS;
+
     /** Attempts per registry call, the first included. */
     @Builder.Default
     int maxAttempts = Constants.DEFAULT_REGISTRY_MAX_ATTEMPTS;

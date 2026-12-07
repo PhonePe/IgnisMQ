@@ -59,6 +59,7 @@ Process-wide tunables, passed as the manager's last constructor argument. `null`
 | Field | Default | Description |
 |---|---|---|
 | `cacheMs` | `30000` | How long a queue listing (a secondary-index query) is reused. Concurrent callers share one query. A local write updates that queue in the cache at once; a change made on another instance is seen at most this late. |
+| `lookupCacheMs` | `10000` | When `getQueue` misses the local map it reads that one queue (a key read) and adopts it if active. The result, found or not, is reused for this long, and concurrent misses on one name share one read, so repeated lookups of a wrong name cost one read per name per interval. |
 | `maxAttempts` | `2` | Attempts per registry call, the first included. Independent of the application's Aerospike `retries`. |
 | `retryMinDelayMs` / `retryMaxDelayMs` | `50` / `150` | Random wait between attempts. |
 

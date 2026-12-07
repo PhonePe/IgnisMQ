@@ -90,6 +90,11 @@ public class Constants {
     public static final int MAX_CAUSE_DEPTH = 5;
     public static final long DEFAULT_REGISTRY_CACHE_IN_MS = 30_000L;
     public static final int DEFAULT_REGISTRY_MAX_ATTEMPTS = 2;
+    public static final long DEFAULT_REGISTRY_LOOKUP_CACHE_IN_MS = 10_000L;
+    // Bounds the per-name lookup cache, so lookups of many wrong names cannot grow it unboundedly.
+    public static final int REGISTRY_LOOKUP_CACHE_MAX_ENTRIES = 10_000;
+    // Lock stripes for queue create/adopt/deactivate; unrelated names rarely share one.
+    public static final int QUEUE_LOCK_STRIPES = 64;
     public static final long DEFAULT_REGISTRY_RETRY_MIN_DELAY_IN_MS = 50L;
     public static final long DEFAULT_REGISTRY_RETRY_MAX_DELAY_IN_MS = 150L;
 

@@ -17,6 +17,8 @@
 package com.phonepe.ignis;
 
 import com.aerospike.client.IAerospikeClient;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.client.impl.AerospikeStoreClient;
@@ -53,8 +55,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.curator.framework.CuratorFramework;
 
 import javax.validation.Valid;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.IntStream;
 
 /**
  * @author shantanu.tiwari
@@ -75,6 +79,7 @@ public final class IgnisMQManager {
     private final StorageClient storageClient;
     private final boolean ownsStorageClient;
     private final QueueService queueService;
+    private final LoadingCache<String, Optional<QueueEntity>> storedLookups;
 
     @Getter
     private final TaskInitializer taskInitializer;
@@ -84,6 +89,10 @@ public final class IgnisMQManager {
     private final QueueDepthMetrics queueDepthMetrics;
 
     private final Map<String, IQueue<?>> ignisMQMap = new ConcurrentHashMap<>();
+    // Per-name guard on create, adopt and deactivate, so a queue is built once; striped so unrelated
+    // queues never wait on each other and no per-name lock has to be cleaned up.
+    private final Object[] queueLocks = IntStream.range(0, Constants.QUEUE_LOCK_STRIPES)
+            .mapToObj(i -> new Object()).toArray();
     private Map<String, Map.Entry<Class, MessageHandler>> messageHandlers = new HashMap<>();
 
     /**
@@ -121,6 +130,7 @@ public final class IgnisMQManager {
         this.ownsStorageClient = Objects.isNull(storageClient);
         this.storageClient = ownsStorageClient ? buildStorageClient() : storageClient;
         this.queueService = buildQueueService(effective.getRegistry());
+        this.storedLookups = buildStoredLookups(effective.getRegistry());
 
         this.taskInitializer = new TaskInitializer(curatorFramework, queueService, clientId, storage,
                 this.storageClient, farmId, metrics, schedulers.getControl(), this::lookupMagazines,
@@ -153,18 +163,17 @@ public final class IgnisMQManager {
     }
 
     /**
+     * A queue created on another instance and not yet adopted here is adopted on this call, so
+     * callers need no {@link #refreshQueues()} on a miss. The registry read behind a miss, found or
+     * not, is reused for {@code registry.lookupCacheMs}.
+     *
      * @param name: Name of the queue
      * @return IQueue -> Instance of Magazine queue which can be used to publish the message.
-     * @throws IgnisMQException with ErrorCode QUEUE_NOT_FOUND if queue doesn't exist in the ignisMQMap.
+     * @throws IgnisMQException with ErrorCode QUEUE_NOT_FOUND if the queue is not stored, inactive or expired.
      */
     public <M> IQueue<M> getQueue(final String name) {
         final IQueue<M> queue = (IQueue<M>) ignisMQMap.get(name);
-        if (Objects.isNull(queue)) {
-            throw IgnisMQException.builder()
-                    .errorCode(ErrorCode.QUEUE_NOT_FOUND)
-                    .build();
-        }
-        return queue;
+        return Objects.nonNull(queue) ? queue : (IQueue<M>) adoptStored(name);
     }
 
     /**
@@ -227,15 +236,17 @@ public final class IgnisMQManager {
      */
     public void deactivateQueue(final String queueName) {
         log.info("Deactivating queue '{}'", queueName);
-        if (ignisMQMap.containsKey(queueName)) {
-            final MagazineQueue queue = (MagazineQueue) getQueue(queueName);
-            queue.stopConsumers(Constants.MAX_CONSUMERS_ALLOWED);
-            queue.stopShovelConsumers(Constants.MAX_CONSUMERS_ALLOWED);
-            ignisMQMap.remove(queueName);
-            queueDepthMetrics.deregister(queueName);
+        synchronized (lockFor(queueName)) {
+            final MagazineQueue<?> queue = (MagazineQueue<?>) ignisMQMap.remove(queueName);
+            if (Objects.nonNull(queue)) {
+                queue.stopConsumers(Constants.MAX_CONSUMERS_ALLOWED);
+                queue.stopShovelConsumers(Constants.MAX_CONSUMERS_ALLOWED);
+                queueDepthMetrics.deregister(queueName);
 
-            final int removed = queue.closeMeters();
-            log.info("Removed {} meters of queue '{}'", removed, queueName);
+                final int removed = queue.closeMeters();
+                log.info("Removed {} meters of queue '{}'", removed, queueName);
+            }
+            storedLookups.invalidate(queueName);
         }
         queueService.get(queueName).ifPresent(queueEntity -> {
             if (queueEntity.isActive()) {
@@ -346,6 +357,13 @@ public final class IgnisMQManager {
     }
 
     private void doCreateQueue(final CreateQueueRequest queueRequest) throws Exception {
+        synchronized (lockFor(queueRequest.getName())) {
+            storeAndStart(queueRequest);
+            storedLookups.invalidate(queueRequest.getName());
+        }
+    }
+
+    private void storeAndStart(final CreateQueueRequest queueRequest) throws Exception {
         validateRequest(queueRequest);
         final long sweepDuration = queueRequest.getSweepDurationInMins() * 60 * 1000L;
         final long handlerTimeout = queueRequest.getHandlerTimeoutInMins() * 60 * 1000L;
@@ -382,7 +400,53 @@ public final class IgnisMQManager {
         );
         ignisMQMap.put(queueRequest.getName(), queue);
         log.info("Queue '{}' successfully created", queueRequest.getName());
-        refreshQueues();
+    }
+
+    private IQueue<?> adoptStored(final String name) {
+        final QueueEntity entity = storedLookups.get(name).orElse(null);
+        if (Objects.isNull(entity) || !entity.isActive() || QueueRefresher.hasExpired(entity)) {
+            throw IgnisMQException.builder()
+                    .errorCode(ErrorCode.QUEUE_NOT_FOUND)
+                    .build();
+        }
+        return adopt(name, entity);
+    }
+
+    /** Builds a stored queue here unless it is already live; the watcher and getQueue both land here. */
+    private IQueue<?> adopt(final String queueName, final QueueEntity entity) {
+        synchronized (lockFor(queueName)) {
+            final IQueue<?> live = ignisMQMap.get(queueName);
+            if (Objects.nonNull(live)) {
+                return live;
+            }
+            final IQueue<?> queue = fromEntity(queueName, entity);
+            ignisMQMap.put(queueName, queue);
+            log.info("Queue '{}' successfully adopted", queueName);
+            return queue;
+        }
+    }
+
+    private Object lockFor(final String queueName) {
+        return queueLocks[Math.floorMod(queueName.hashCode(), queueLocks.length)];
+    }
+
+    private IQueue<?> fromEntity(final String queueName, final QueueEntity entity) {
+        final ShovelConfig shovelConfig = entity.getShovelConcurrency() > 0
+                && entity.getShovelTimeIntervalInSecs() > 0
+                ? ShovelConfig.builder()
+                .concurrency(entity.getShovelConcurrency())
+                .timeIntervalInSecs(entity.getShovelTimeIntervalInSecs())
+                .build()
+                : null;
+        return createMagazine(queueName, entity.getShards(), entity.getMessageExpiry(),
+                entity.getQueueExpiry() * Constants.TTL_FACTOR_FOR_QUEUE_EXPIRY,
+                entity.getConcurrency(), entity.getMessageHandlerType(), shovelConfig,
+                entity.getBatchingConfig(), entity.getSweepDuration(),
+                // Queues created before the timeout was configurable have no such bin, and read
+                // back as 0.
+                entity.getHandlerTimeout() > 0
+                        ? entity.getHandlerTimeout()
+                        : Constants.DEFAULT_HANDLER_TIMEOUT_IN_MINS * 60 * 1000L);
     }
 
     private static IgnisMetrics buildMetrics(final MeterRegistry meterRegistry, final IgnisMQSettings settings) {
@@ -444,6 +508,16 @@ public final class IgnisMQManager {
                 farmId));
     }
 
+    private LoadingCache<String, Optional<QueueEntity>> buildStoredLookups(final RegistryConfig registry) {
+        if (registry.getLookupCacheMs() < 0) {
+            throw new IllegalArgumentException("registry.lookupCacheMs must be >= 0");
+        }
+        return Caffeine.newBuilder()
+                .maximumSize(Constants.REGISTRY_LOOKUP_CACHE_MAX_ENTRIES)
+                .expireAfterWrite(Duration.ofMillis(registry.getLookupCacheMs()))
+                .build(queueService::get);
+    }
+
     private void validateRequest(final CreateQueueRequest queueRequest) {
         if (!queueRequest.isValid()) {
             throw IgnisMQException.builder()
@@ -477,32 +551,12 @@ public final class IgnisMQManager {
 
         @Override
         public void adopt(final String queueName, final QueueEntity entity) {
-            ignisMQMap.put(queueName, fromEntity(queueName, entity));
-            log.info("Queue '{}' successfully created", queueName);
+            IgnisMQManager.this.adopt(queueName, entity);
         }
 
         @Override
         public void deactivate(final String queueName) {
             deactivateQueue(queueName);
-        }
-
-        private IQueue<?> fromEntity(final String queueName, final QueueEntity entity) {
-            final ShovelConfig shovelConfig = entity.getShovelConcurrency() > 0
-                    && entity.getShovelTimeIntervalInSecs() > 0
-                    ? ShovelConfig.builder()
-                    .concurrency(entity.getShovelConcurrency())
-                    .timeIntervalInSecs(entity.getShovelTimeIntervalInSecs())
-                    .build()
-                    : null;
-            return createMagazine(queueName, entity.getShards(), entity.getMessageExpiry(),
-                    entity.getQueueExpiry() * Constants.TTL_FACTOR_FOR_QUEUE_EXPIRY,
-                    entity.getConcurrency(), entity.getMessageHandlerType(), shovelConfig,
-                    entity.getBatchingConfig(), entity.getSweepDuration(),
-                    // Queues created before the timeout was configurable have no such bin, and read
-                    // back as 0.
-                    entity.getHandlerTimeout() > 0
-                            ? entity.getHandlerTimeout()
-                            : Constants.DEFAULT_HANDLER_TIMEOUT_IN_MINS * 60 * 1000L);
         }
     }
 }

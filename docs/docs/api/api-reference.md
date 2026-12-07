@@ -92,9 +92,12 @@ Registers all message handler mappings. **Must be called exactly once** before a
 <M> IQueue<M> getQueue(String name)
 ```
 
-Returns the in-memory `IQueue` instance for the given queue name.
+Returns the `IQueue` for the given queue name. A queue created on another instance and not yet
+adopted here is read from the registry by key and adopted on this call, so no `refreshQueues()` is
+needed on a miss. That read, found or not, is reused for `registry.lookupCacheMs` (10 s).
 
-**Throws:** `IgnisMQException` with `ErrorCode.QUEUE_NOT_FOUND` if no queue with that name exists.
+**Throws:** `IgnisMQException` with `ErrorCode.QUEUE_NOT_FOUND` if the queue is not stored, inactive
+or expired.
 
 ---
 

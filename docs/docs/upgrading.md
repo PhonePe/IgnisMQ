@@ -176,6 +176,9 @@ All tunable through `IgnisMQSettings` (see [configuration](api/configuration.md#
 - **Registry listings are cached for 30 s** and use their own retry (2 attempts), not the
   application's Aerospike `retries`. A queue created on another instance can take up to 30 s longer
   to be adopted through `refreshQueues()`.
+- **`getQueue` adopts a queue created on another instance** (one key read, result reused for
+  `registry.lookupCacheMs`, 10 s). Drop any `refreshQueues()`-on-miss workaround. A name looked up
+  before it was created elsewhere stays not-found for up to 10 s.
 - **KEY_BUSY and other transient failures pause a queue's polls for 1-3 s** and log one WARN per
   minute per queue instead of an ERROR with a stack per event.
 

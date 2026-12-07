@@ -88,6 +88,7 @@
 
         <!-- Dependency Versions -->
         <lombok.version>1.18.46</lombok.version>
+        <testcontainers.version>2.0.5</testcontainers.version>
         <dropwizard.version>2.1.12</dropwizard.version>
         <!-- Must track the metrics-core that ${dropwizard.version} ships, since the bundle
              consumes it at provided scope from the application's Dropwizard distribution. -->
@@ -98,6 +99,7 @@
         <magazine.version>2.1.0</magazine.version>
         <micrometer.version>1.14.4</micrometer.version>
         <jackson.version>2.13.5</jackson.version>
+        <jackson-annotations.version>2.20</jackson-annotations.version>
         <validation-api.version>2.0.1.Final</validation-api.version>
         <zookeeper.version>3.4.13</zookeeper.version>
         <curator.version>4.2.0</curator.version>
@@ -107,7 +109,6 @@
         <junit.version>5.10.2</junit.version>
         <archunit.version>1.4.1</archunit.version>
         <mockito-core.version>4.3.1</mockito-core.version>
-        <junit.testcontainer.version>1.0.6</junit.testcontainer.version>
         <awaitility.version>4.2.2</awaitility.version>
         <jna.version>5.13.0</jna.version>
 
@@ -128,6 +129,13 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- Testcontainers 2 (docker-java-api 3.7) needs annotations 2.20; annotations are
+                 backward compatible, so databind ${jackson.version} works with it. -->
+            <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-annotations</artifactId>
+                <version>${jackson-annotations.version}</version>
+            </dependency>
             <!-- Keeps every transitively pulled Jupiter artifact on one version; mockito-junit-jupiter
                  otherwise drags in junit-jupiter-api 5.8.2 alongside our 5.10.2 engine. -->
             <dependency>

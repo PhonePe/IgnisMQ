@@ -28,8 +28,6 @@ import com.phonepe.ignis.exception.IgnisMQExceptionMapper;
 import com.phonepe.ignis.request.CreateQueueRequest;
 import com.phonepe.ignis.resource.IgnisMQResource;
 import com.phonepe.ignis.storage.AerospikeStorage;
-import io.appform.testcontainers.aerospike.AerospikeContainerConfiguration;
-import io.appform.testcontainers.aerospike.container.AerospikeContainer;
 import io.dropwizard.Configuration;
 import io.dropwizard.jackson.Jackson;
 import io.dropwizard.jersey.setup.JerseyEnvironment;
@@ -67,16 +65,6 @@ import static org.mockito.Mockito.*;
 class IgnisMQBundleMetricsTest {
 
     private static final String NAMESPACE = "ignismq";
-    private static final AerospikeContainer CONTAINER;
-
-    static {
-        final AerospikeContainerConfiguration config = new AerospikeContainerConfiguration(
-                true, "aerospike/aerospike-server:6.2.0.7", NAMESPACE, "localhost", 3000);
-        config.setWaitTimeoutInSeconds(300L);
-        CONTAINER = new AerospikeContainer(config);
-        CONTAINER.start();
-    }
-
     private IgnisMQBundle<AppConfig> bundle;
 
     @AfterEach
@@ -268,8 +256,8 @@ class IgnisMQBundleMetricsTest {
                         .farmId("NB6")
                         .storage(new AerospikeStorage(AerospikeConfiguration.builder()
                                 .hosts(List.of(AerospikeHost.builder()
-                                        .host(CONTAINER.getHost())
-                                        .port(CONTAINER.getConnectionPort())
+                                        .host(AerospikeTestContainer.host())
+                                        .port(AerospikeTestContainer.port())
                                         .build()))
                                 .retries(3).sleepBetweenRetries(100).socketTimeout(3000).totalTimeout(5000)
                                 .maxConnectionsPerNode(100).threadPoolSize(4)

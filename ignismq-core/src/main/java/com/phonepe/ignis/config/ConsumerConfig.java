@@ -19,10 +19,12 @@ package com.phonepe.ignis.config;
 import com.phonepe.ignis.utils.Constants;
 import lombok.Builder;
 import lombok.Value;
+import lombok.extern.jackson.Jacksonized;
 
 /** Consumer polling behaviour, shared by every queue of a manager. */
 @Value
 @Builder(toBuilder = true)
+@Jacksonized
 public class ConsumerConfig {
 
     /**

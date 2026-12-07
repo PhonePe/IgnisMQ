@@ -23,10 +23,12 @@ import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.utils.Constants;
 import lombok.Builder;
 import lombok.Value;
+import lombok.extern.jackson.Jacksonized;
 
 /** Tunables for an {@link IgnisMQManager}. Everything here has a working default. */
 @Value
 @Builder(toBuilder = true)
+@Jacksonized
 public class IgnisMQSettings {
 
     /**

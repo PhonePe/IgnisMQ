@@ -19,6 +19,7 @@ package com.phonepe.ignis.config;
 import com.phonepe.ignis.utils.Constants;
 import lombok.Builder;
 import lombok.Value;
+import lombok.extern.jackson.Jacksonized;
 
 /**
  * Reads and writes of the queue registry. Separate from the application's Aerospike retries: a
@@ -26,6 +27,7 @@ import lombok.Value;
  */
 @Value
 @Builder(toBuilder = true)
+@Jacksonized
 public class RegistryConfig {
 
     /**

@@ -19,6 +19,7 @@ package com.phonepe.ignis.config;
 import com.phonepe.ignis.utils.Constants;
 import lombok.Builder;
 import lombok.Value;
+import lombok.extern.jackson.Jacksonized;
 
 /**
  * Queue depth is computed by the leader alone and shared through one storage record that every
@@ -26,6 +27,7 @@ import lombok.Value;
  */
 @Value
 @Builder(toBuilder = true)
+@Jacksonized
 public class QueueDepthMetricsConfig {
 
     /** How often the leader reads every queue's metadata and writes the shared snapshot. */

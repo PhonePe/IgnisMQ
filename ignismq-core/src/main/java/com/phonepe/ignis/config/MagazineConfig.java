@@ -22,6 +22,7 @@ import com.phonepe.magazine.impl.aerospike.AerospikeRetryConfig;
 import com.phonepe.magazine.impl.aerospike.common.AerospikeConstants;
 import lombok.Builder;
 import lombok.Value;
+import lombok.extern.jackson.Jacksonized;
 
 /**
  * Magazine storage tuning for every queue of a manager. Defaults are the recommended values;
@@ -29,6 +30,7 @@ import lombok.Value;
  */
 @Value
 @Builder(toBuilder = true)
+@Jacksonized
 public class MagazineConfig {
 
     @Builder.Default

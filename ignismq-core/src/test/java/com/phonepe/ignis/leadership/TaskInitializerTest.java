@@ -31,6 +31,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -94,12 +95,6 @@ class TaskInitializerTest extends AerospikeTestBase {
         assertNull(leaderElectorOf(taskInitializer), "stop must release the elector");
     }
 
-    private static Object leaderElectorOf(final TaskInitializer taskInitializer) throws Exception {
-        final Field field = TaskInitializer.class.getDeclaredField("leaderElector");
-        field.setAccessible(true);
-        return field.get(taskInitializer);
-    }
-
     @Test
     void testStartSetsLeaderElector() throws Exception {
         TaskInitializer taskInitializer = newTaskInitializer(null);
@@ -108,14 +103,11 @@ class TaskInitializerTest extends AerospikeTestBase {
         when(curatorFramework.create().creatingParentContainersIfNeeded()
                 .withMode(any(CreateMode.class)).forPath(anyString())).thenReturn("");
 
-        // Verify leaderElector is null before start
-        Field leField = TaskInitializer.class.getDeclaredField("leaderElector");
-        leField.setAccessible(true);
-        assertNull(leField.get(taskInitializer));
+        assertNull(leaderElectorOf(taskInitializer));
 
         taskInitializer.start();
 
-        assertNotNull(leField.get(taskInitializer));
+        assertNotNull(leaderElectorOf(taskInitializer));
     }
 
     /**
@@ -166,9 +158,10 @@ class TaskInitializerTest extends AerospikeTestBase {
 
     @Test
     void testMetricsAreRequired() {
+        final MagazineConfig magazineConfig = MagazineConfig.builder().build();
         assertThrows(NullPointerException.class,
                 () -> new TaskInitializer(curatorFramework, queueService, CLIENT_ID, storage, storageClient,
-                        FARM_ID, null, null, null, MagazineConfig.builder().build()));
+                        FARM_ID, null, null, null, magazineConfig));
     }
 
     private TaskInitializer newTaskInitializer(final IgnisSchedulerCommands scheduler) {
@@ -177,5 +170,11 @@ class TaskInitializerTest extends AerospikeTestBase {
                 new IgnisMetrics(new SimpleMeterRegistry()), scheduler, null, MagazineConfig.builder().build());
         taskInitializers.add(taskInitializer);
         return taskInitializer;
+    }
+
+    private static Object leaderElectorOf(final TaskInitializer taskInitializer) throws Exception {
+        final Field field = TaskInitializer.class.getDeclaredField("leaderElector");
+        field.setAccessible(true);
+        return ((AtomicReference<?>) field.get(taskInitializer)).get();
     }
 }

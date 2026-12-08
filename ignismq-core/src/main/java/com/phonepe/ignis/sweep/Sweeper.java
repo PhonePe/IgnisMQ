@@ -16,15 +16,10 @@
 
 package com.phonepe.ignis.sweep;
 
-import com.phonepe.ignis.client.StorageClient;
-import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.utils.Utils;
 import com.phonepe.ignis.service.QueueService;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.common.LoadBalancer;
-import com.phonepe.ignis.common.MagazineRegistry;
-import com.phonepe.ignis.metric.IgnisMetrics;
-import com.phonepe.ignis.storage.BaseStorage;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
@@ -43,14 +38,9 @@ public class Sweeper implements Runnable, LoadBalancer {
     private final QueueService queueService;
     private final QueueSweeper queueSweeper;
 
-    public Sweeper(final QueueService queueService, final String clientId,
-                   final BaseStorage storage, final StorageClient client,
-                   final String farmId, final IgnisMetrics metrics,
-                   final MagazineRegistry magazineRegistry,
-                   final MagazineConfig magazineConfig) {
+    public Sweeper(final QueueService queueService, final QueueSweeper queueSweeper) {
         this.queueService = queueService;
-        this.queueSweeper = new QueueSweeper(queueService, clientId, storage, client, farmId,
-                metrics, magazineRegistry, magazineConfig);
+        this.queueSweeper = queueSweeper;
     }
 
     @Override

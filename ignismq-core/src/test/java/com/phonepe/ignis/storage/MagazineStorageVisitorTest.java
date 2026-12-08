@@ -78,14 +78,14 @@ class MagazineStorageVisitorTest extends AerospikeTestBase {
 
     private long loadCounter() {
         final AtomicLong total = new AtomicLong();
-        scanMetadata(record -> total.addAndGet(record.getLong(AerospikeConstants.LOAD_COUNTER)));
+        scanMetadata(meta -> total.addAndGet(meta.getLong(AerospikeConstants.LOAD_COUNTER)));
         return total.get();
     }
 
     private int metadataRecordsWith(final String bin) {
         final AtomicInteger count = new AtomicInteger();
-        scanMetadata(record -> {
-            if (record.bins.containsKey(bin)) {
+        scanMetadata(meta -> {
+            if (meta.bins.containsKey(bin)) {
                 count.incrementAndGet();
             }
         });
@@ -96,6 +96,6 @@ class MagazineStorageVisitorTest extends AerospikeTestBase {
         // Magazine prefixes the farm id to the set name.
         aerospikeClient.scanAll(new ScanPolicy(), AEROSPIKE_NAMESPACE,
                 FARM_ID + "_" + Utils.getMagazineSet(CLIENT_ID, Constants.AEROSPIKE_META_SET),
-                (key, record) -> visit.accept(record));
+                (key, meta) -> visit.accept(meta));
     }
 }

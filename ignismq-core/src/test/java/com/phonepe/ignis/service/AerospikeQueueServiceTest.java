@@ -30,6 +30,7 @@ import com.phonepe.ignis.util.AerospikeTestBase;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,6 +38,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.stream.IntStream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -341,17 +343,19 @@ class AerospikeQueueServiceTest extends AerospikeTestBase {
     }
 
     @Test
-    void testALocalWriteDoesNotExtendTheListingsLife() throws InterruptedException {
+    void testALocalWriteDoesNotExtendTheListingsLife() {
         final AerospikeQueueService shortLived = new AerospikeQueueService(aerospikeClient,
                 RegistryConfig.builder().cacheMs(500).build(), AEROSPIKE_NAMESPACE, CLIENT_ID, FARM_ID);
         shortLived.store("Q1", buildEntity(true), 1200);
         shortLived.getQueues(true);
         createQueueService().store("Q2", buildEntity(true), 1200);
 
-        Thread.sleep(300);
+        await().pollDelay(Duration.ofMillis(300)).until(() -> true);
         shortLived.updateConcurrency("Q1", 7);
-        Thread.sleep(300);
 
+        await().pollDelay(Duration.ofMillis(300)).until(() -> true);
+
+        // 600 ms after the load: past its 500 ms, though only 300 ms after the patch.
         assertTrue(shortLived.getQueues(true).containsKey("Q2"));
     }
 

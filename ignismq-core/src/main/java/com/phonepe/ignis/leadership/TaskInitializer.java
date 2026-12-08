@@ -25,6 +25,8 @@ import com.phonepe.ignis.scheduler.IgnisSchedulerCommands;
 import com.phonepe.ignis.scheduler.ScheduledTask;
 import com.phonepe.ignis.service.QueueService;
 import com.phonepe.ignis.storage.BaseStorage;
+import com.phonepe.ignis.sweep.QueueSweeper;
+import com.phonepe.ignis.sweep.SweepTarget;
 import com.phonepe.ignis.sweep.Sweeper;
 import com.phonepe.ignis.utils.Constants;
 import lombok.extern.slf4j.Slf4j;
@@ -32,6 +34,7 @@ import org.apache.curator.framework.CuratorFramework;
 
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.Set;
 
 /**
@@ -49,7 +52,7 @@ public class TaskInitializer {
     private final String clientId;
     private final BaseStorage storage;
     private final StorageClient client;
-    private volatile LeaderElector leaderElector;
+    private final AtomicReference<LeaderElector> leaderElector = new AtomicReference<>();
     private ScheduledTask sweeperTask;
     private final String farmId;
     private final IgnisSchedulerCommands scheduler;
@@ -89,21 +92,22 @@ public class TaskInitializer {
     }
 
     public void start() throws Exception {
-        if (Objects.nonNull(leaderElector)) {
+        if (Objects.nonNull(leaderElector.get())) {
             log.info("Already initialised... Gracefully ignoring...");
             return;
         }
 
-        final Sweeper sweeper = new Sweeper(queueService, clientId, storage, client, farmId,
-                metrics, magazineRegistry, magazineConfig);
+        final Sweeper sweeper = new Sweeper(queueService, new QueueSweeper(queueService,
+                new SweepTarget(clientId, farmId, storage, client), metrics, magazineRegistry, magazineConfig));
         final Map<Integer, Set<LoadBalancer>> workers = Map.of(1, Set.of(sweeper));
-        leaderElector = new LeaderElector(clientId, curatorFramework, workers);
-        leaderElector.start();
+        final LeaderElector elector = new LeaderElector(clientId, curatorFramework, workers);
+        leaderElector.set(elector);
+        elector.start();
         scheduleSweeperTask(sweeper);
     }
 
     public boolean isLeader() {
-        final LeaderElector elector = leaderElector;
+        final LeaderElector elector = leaderElector.get();
         return Objects.nonNull(elector) && elector.isLeader();
     }
 
@@ -119,12 +123,12 @@ public class TaskInitializer {
         if (ownsScheduler) {
             scheduler.stop();
         }
-        if (Objects.isNull(leaderElector)) {
+        final LeaderElector elector = leaderElector.getAndSet(null);
+        if (Objects.isNull(elector)) {
             log.info("Task initializer was never started, nothing to stop.");
             return;
         }
-        leaderElector.stop();
-        leaderElector = null;
+        elector.stop();
     }
 
     private void scheduleSweeperTask(final Sweeper sweeper) {

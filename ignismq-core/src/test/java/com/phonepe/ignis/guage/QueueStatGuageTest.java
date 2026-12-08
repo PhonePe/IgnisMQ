@@ -133,8 +133,8 @@ class QueueStatGuageTest extends AerospikeTestBase {
     void testNoReadableQueueThrowsSoThePreviousSnapshotIsKept() throws Exception {
         final MagazineQueue<?> broken = brokenQueue("QUEUE_BROKEN");
 
-        assertThrows(IllegalStateException.class,
-                () -> new QueueStatGuage(() -> Map.of("QUEUE_BROKEN", broken)).get());
+        final QueueStatGuage guage = new QueueStatGuage(() -> Map.of("QUEUE_BROKEN", broken));
+        assertThrows(IllegalStateException.class, guage::get);
     }
 
     private MagazineQueue<?> brokenQueue(final String name) throws Exception {

@@ -53,7 +53,7 @@ public class LeaderElector implements LeaderSelectorListener {
     private final CuratorFramework curatorFramework;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private final Map<Integer, Set<LoadBalancer>> workers;
-    private Map<Integer, AtomicBoolean> isRunning = new HashMap<>();
+    private final Map<Integer, AtomicBoolean> isRunning = new HashMap<>();
     private Set<String> knownMembers = new HashSet<>();
     private LeaderSelector leaderSelector;
 

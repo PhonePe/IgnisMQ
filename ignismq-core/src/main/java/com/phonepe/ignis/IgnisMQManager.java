@@ -17,8 +17,6 @@
 package com.phonepe.ignis;
 
 import com.aerospike.client.IAerospikeClient;
-import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.client.impl.AerospikeStoreClient;
@@ -46,6 +44,7 @@ import com.phonepe.ignis.service.AerospikeQueueService;
 import com.phonepe.ignis.service.QueueService;
 import com.phonepe.ignis.storage.BaseStorage;
 import com.phonepe.ignis.sweep.QueueSweeper;
+import com.phonepe.ignis.sweep.SweepTarget;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.utils.ErrorMessage;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -55,7 +54,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.curator.framework.CuratorFramework;
 
 import javax.validation.Valid;
-import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.IntStream;
@@ -79,7 +77,6 @@ public final class IgnisMQManager {
     private final StorageClient storageClient;
     private final boolean ownsStorageClient;
     private final QueueService queueService;
-    private final LoadingCache<String, Optional<QueueEntity>> storedLookups;
 
     @Getter
     private final TaskInitializer taskInitializer;
@@ -130,13 +127,13 @@ public final class IgnisMQManager {
         this.ownsStorageClient = Objects.isNull(storageClient);
         this.storageClient = ownsStorageClient ? buildStorageClient() : storageClient;
         this.queueService = buildQueueService(effective.getRegistry());
-        this.storedLookups = buildStoredLookups(effective.getRegistry());
 
         this.taskInitializer = new TaskInitializer(curatorFramework, queueService, clientId, storage,
                 this.storageClient, farmId, metrics, schedulers.getControl(), this::lookupMagazines,
                 magazineConfig);
-        this.queueSweeper = new QueueSweeper(queueService, clientId, storage, this.storageClient,
-                farmId, metrics, this::lookupMagazines, magazineConfig);
+        this.queueSweeper = new QueueSweeper(queueService,
+                new SweepTarget(clientId, farmId, storage, this.storageClient), metrics, this::lookupMagazines,
+                magazineConfig);
         this.queueRefresher = new QueueRefresher(queueService, new ManagedQueues());
 
         this.queueDepthMetrics = new QueueDepthMetrics(metrics, new QueueStatGuage(this::getAllQueues), queueService,
@@ -246,7 +243,6 @@ public final class IgnisMQManager {
                 final int removed = queue.closeMeters();
                 log.info("Removed {} meters of queue '{}'", removed, queueName);
             }
-            storedLookups.invalidate(queueName);
         }
         queueService.get(queueName).ifPresent(queueEntity -> {
             if (queueEntity.isActive()) {
@@ -359,7 +355,6 @@ public final class IgnisMQManager {
     private void doCreateQueue(final CreateQueueRequest queueRequest) throws Exception {
         synchronized (lockFor(queueRequest.getName())) {
             storeAndStart(queueRequest);
-            storedLookups.invalidate(queueRequest.getName());
         }
     }
 
@@ -403,7 +398,7 @@ public final class IgnisMQManager {
     }
 
     private IQueue<?> adoptStored(final String name) {
-        final QueueEntity entity = storedLookups.get(name).orElse(null);
+        final QueueEntity entity = queueService.lookup(name).orElse(null);
         if (Objects.isNull(entity) || !entity.isActive() || QueueRefresher.hasExpired(entity)) {
             throw IgnisMQException.builder()
                     .errorCode(ErrorCode.QUEUE_NOT_FOUND)
@@ -506,16 +501,6 @@ public final class IgnisMQManager {
                 aerospikeStorage.getNamespace(),
                 clientId,
                 farmId));
-    }
-
-    private LoadingCache<String, Optional<QueueEntity>> buildStoredLookups(final RegistryConfig registry) {
-        if (registry.getLookupCacheMs() < 0) {
-            throw new IllegalArgumentException("registry.lookupCacheMs must be >= 0");
-        }
-        return Caffeine.newBuilder()
-                .maximumSize(Constants.REGISTRY_LOOKUP_CACHE_MAX_ENTRIES)
-                .expireAfterWrite(Duration.ofMillis(registry.getLookupCacheMs()))
-                .build(queueService::get);
     }
 
     private void validateRequest(final CreateQueueRequest queueRequest) {

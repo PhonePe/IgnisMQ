@@ -82,6 +82,7 @@ public final class AerospikeQueueService implements QueueService {
      * landed), patches just that queue in.
      */
     private final LoadingCache<Boolean, Map<String, QueueEntity>> queues;
+    private final LoadingCache<String, Optional<QueueEntity>> lookups;
 
     public AerospikeQueueService(final IAerospikeClient client,
                                  final RegistryConfig config,
@@ -104,6 +105,13 @@ public final class AerospikeQueueService implements QueueService {
                 .expireAfter(Expiry.<Boolean, Map<String, QueueEntity>>creating(
                         (active, listing) -> Duration.ofMillis(config.getCacheMs())))
                 .build(this::queryQueues);
+        if (config.getLookupCacheMs() < 0) {
+            throw new IllegalArgumentException("registry.lookupCacheMs must be >= 0");
+        }
+        this.lookups = Caffeine.newBuilder()
+                .maximumSize(Constants.REGISTRY_LOOKUP_CACHE_MAX_ENTRIES)
+                .expireAfterWrite(Duration.ofMillis(config.getLookupCacheMs()))
+                .build(this::get);
         createIndex(String.format("%s_%s", setName, ACTIVE_BIN), ACTIVE_BIN, IndexType.STRING);
     }
 
@@ -130,6 +138,11 @@ public final class AerospikeQueueService implements QueueService {
             log.error("Error getting queue record from AS", e);
             throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
         }
+    }
+
+    @Override
+    public Optional<QueueEntity> lookup(final String name) {
+        return lookups.get(name);
     }
 
     @Override
@@ -280,7 +293,7 @@ public final class AerospikeQueueService implements QueueService {
                 }
                 final Record[] rest = (Record[]) retryer.call(() -> client.get(client.getBatchPolicyDefault(), keys));
                 // A chunk can expire between reads; its queues are simply missing until the next publish.
-                Arrays.stream(rest).filter(Objects::nonNull).forEach(record -> addStats(record, stats));
+                Arrays.stream(rest).filter(Objects::nonNull).forEach(chunk -> addStats(chunk, stats));
             }
             return stats;
         } catch (Exception e) {
@@ -343,6 +356,7 @@ public final class AerospikeQueueService implements QueueService {
      * read fails. A listing that is mid-load is patched once it lands.
      */
     private void refreshCached(final String name) {
+        lookups.invalidate(name);
         final Optional<QueueEntity> current;
         try {
             current = get(name);
@@ -366,8 +380,8 @@ public final class AerospikeQueueService implements QueueService {
     }
 
     @SuppressWarnings("unchecked")
-    private static void addStats(final Record record, final List<QueueStat> stats) {
-        final Map<String, List<Long>> chunk = (Map<String, List<Long>>) record.getMap(STATS_BIN);
+    private static void addStats(final Record statsRecord, final List<QueueStat> stats) {
+        final Map<String, List<Long>> chunk = (Map<String, List<Long>>) statsRecord.getMap(STATS_BIN);
         if (Objects.isNull(chunk)) {
             return;
         }

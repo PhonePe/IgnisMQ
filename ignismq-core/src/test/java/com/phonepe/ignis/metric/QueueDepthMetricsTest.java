@@ -230,10 +230,12 @@ class QueueDepthMetricsTest {
     @Test
     void intervalsCannotBeTunedDownToNothing() {
         final IgnisMetrics metrics = new IgnisMetrics(registry);
-        assertThrows(IllegalArgumentException.class, () -> new QueueDepthMetrics(metrics, List::of, store,
-                leader::get, QueueDepthMetricsConfig.builder().publishIntervalMs(0).build()));
-        assertThrows(IllegalArgumentException.class, () -> new QueueDepthMetrics(metrics, List::of, store,
-                leader::get, QueueDepthMetricsConfig.builder().readIntervalMs(0).build()));
+        final QueueDepthMetricsConfig noPublish = QueueDepthMetricsConfig.builder().publishIntervalMs(0).build();
+        final QueueDepthMetricsConfig noRead = QueueDepthMetricsConfig.builder().readIntervalMs(0).build();
+        assertThrows(IllegalArgumentException.class,
+                () -> new QueueDepthMetrics(metrics, List::of, store, leader::get, noPublish));
+        assertThrows(IllegalArgumentException.class,
+                () -> new QueueDepthMetrics(metrics, List::of, store, leader::get, noRead));
     }
 
     private double gauge(final String name, final String queue) {

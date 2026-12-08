@@ -30,6 +30,8 @@ public sealed interface QueueService extends QueueStatsStore permits AerospikeQu
 
     Optional<QueueEntity> get(final String name);
 
+    Optional<QueueEntity> lookup(final String name);
+
     void store(final String name, final QueueEntity entity, final int ttl);
 
     void updateState(final String name, final boolean active);

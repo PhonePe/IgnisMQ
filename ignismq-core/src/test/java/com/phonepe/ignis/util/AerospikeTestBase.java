@@ -20,6 +20,7 @@ import com.aerospike.client.AerospikeClient;
 import com.aerospike.client.Host;
 import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.policy.ClientPolicy;
+import com.aerospike.client.policy.InfoPolicy;
 import com.phonepe.aerospike.config.AerospikeConfiguration;
 import com.phonepe.aerospike.config.AerospikeHost;
 import com.phonepe.ignis.config.RegistryConfig;
@@ -40,12 +41,21 @@ public abstract class AerospikeTestBase {
     public static final String AEROSPIKE_NAMESPACE = AerospikeTestContainer.NAMESPACE;
     public static final String CLIENT_ID = "CLIENT_ID";
     public static final String FARM_ID = "AB1";
+    // Aerospike's 1 s defaults are too short for connect and truncate on a loaded CI runner.
+    private static final int FIXTURE_TIMEOUT_MS = 10_000;
+    private static final InfoPolicy TRUNCATE_POLICY = new InfoPolicy();
+
+    static {
+        TRUNCATE_POLICY.timeout = FIXTURE_TIMEOUT_MS;
+    }
 
     protected IAerospikeClient aerospikeClient;
 
     @BeforeEach
     public void setUpAerospikeClient() {
-        aerospikeClient = new AerospikeClient(new ClientPolicy(),
+        final ClientPolicy clientPolicy = new ClientPolicy();
+        clientPolicy.timeout = FIXTURE_TIMEOUT_MS;
+        aerospikeClient = new AerospikeClient(clientPolicy,
                 new Host(getContainerHost(), getContainerPort()));
         truncateNamespace();
     }
@@ -68,9 +78,7 @@ public abstract class AerospikeTestBase {
     }
 
     protected void truncateNamespace() {
-        aerospikeClient.truncate(
-                ((AerospikeClient) aerospikeClient).getInfoPolicyDefault(),
-                AEROSPIKE_NAMESPACE, null, null);
+        aerospikeClient.truncate(TRUNCATE_POLICY, AEROSPIKE_NAMESPACE, null, null);
     }
 
     protected AerospikeConfiguration getAerospikeConfiguration() {

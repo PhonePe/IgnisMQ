@@ -50,7 +50,7 @@ IgnisMQ also passes its `MeterRegistry` to Magazine, so `magazine.*` meters appe
 | `ignismq.publish` | Timer | `queue`, `outcome` | One `publish()` call: serialisation plus the storage write |
 | `ignismq.consume` | Timer | `queue` | **Processing one batch after it has been claimed.** See the scope note below |
 | `ignismq.messages` | Counter | `queue`, `outcome` | Terminal disposition per message: `acked`, `sidelined` or `ignored` |
-| `ignismq.poll` | Counter | `queue`, `result` | Whether a poll returned work. A high `empty` rate means consumers are over-provisioned for the traffic |
+| `ignismq.poll` | Counter | `queue`, `result` | Whether a poll returned work. A high `empty` rate means consumers are over-provisioned for the traffic. `busy` (registered on first use) is a poll that hit a transient storage failure (KEY_BUSY, timeout, retries exhausted) and paused the queue's polls for 1-3 s. Idle backoff (`consumer.idleMaxPauseMs`) lowers the `empty` rate on idle queues: skipped ticks are not polls |
 | `ignismq.sideline` | Counter | `queue`, `reason` | Why a message was sidelined, including `sideline_refused` |
 | `ignismq.consumer.budget.exhausted` | Counter | `queue` | A consumer handed its thread back with work still waiting |
 
@@ -89,8 +89,10 @@ values are deliberately narrow, because they imply different fixes:
 
 ## Queue state
 
-Gauges, refreshed together from one cached snapshot so that a dashboard scrape does not turn into a
-metadata read per queue per meter.
+Gauges, served from one cluster-wide snapshot. The leader reads every queue's metadata every
+`queueDepthMetrics.publishIntervalMs` (60 s) and writes one record; every instance re-reads that
+record every `readIntervalMs` (20 s). A scrape never reads storage. Exported by the **leader only**,
+so each queue appears once: aggregate with `max`, not `sum`, to ride over a leader change.
 
 | Meter | Measures |
 |---|---|
@@ -157,4 +159,4 @@ Dropwizard-native gauge:
 
 | Metric | Notes |
 |---|---|
-| `ignis.queue.stats` | Cached for 3 minutes, because each load issues metadata reads per queue |
+| `ignis.queue.stats` | The shared depth snapshot, on every instance; no storage read per scrape |

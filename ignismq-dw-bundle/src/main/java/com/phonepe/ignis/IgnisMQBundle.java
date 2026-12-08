@@ -16,7 +16,7 @@
 
 package com.phonepe.ignis;
 
-import com.codahale.metrics.CachedGauge;
+import com.codahale.metrics.Gauge;
 import com.phonepe.ignis.config.ConsoleConfiguration;
 import com.phonepe.ignis.resource.IgnisMQResource;
 import com.phonepe.ignis.service.IgnisMQService;
@@ -37,7 +37,6 @@ import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * @author shantanu.tiwari
@@ -49,7 +48,6 @@ public abstract class IgnisMQBundle<T extends Configuration> implements Configur
     private IgnisMQManager ignisMQManager;
 
     static final String QUEUE_STATS_METRIC = "ignis.queue.stats";
-    private static final int QUEUE_STATS_TTL_MINUTES = 3;
     private static final String DASHBOARD_PATH = "/ignisConsole";
 
     @Override
@@ -60,14 +58,9 @@ public abstract class IgnisMQBundle<T extends Configuration> implements Configur
                 environment.getObjectMapper(), meterRegistry, context.getCuratorFramework(),
                 context.getFarmId(), context.getSettings());
 
-        // Cached because each load issues metadata reads per queue against the storage backend.
+        // Served from the shared depth snapshot: no storage read per scrape.
         environment.metrics().register(QUEUE_STATS_METRIC,
-                new CachedGauge<List<QueueStat>>(QUEUE_STATS_TTL_MINUTES, TimeUnit.MINUTES) {
-                    @Override
-                    protected List<QueueStat> loadValue() {
-                        return ignisMQManager.getQueueStats();
-                    }
-                });
+                (Gauge<List<QueueStat>>) () -> ignisMQManager.getQueueStats());
 
         environment.jersey().register(new IgnisMQExceptionMapper());
 

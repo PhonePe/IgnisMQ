@@ -77,10 +77,26 @@ public class Constants {
      * worker is blocked on it, so handler demand cannot exceed worker demand.
      */
     public static final int DEFAULT_WORKER_THREADS = 256;
-    public static final int SCHEDULER_CONTROL_THREADS = 2;
+    public static final int SCHEDULER_CONTROL_THREADS = 4;
     public static final long SCHEDULER_SHUTDOWN_GRACE_IN_MS = 10_000L;
 
     public static final long CONSUMER_RUN_BUDGET_IN_MS = 30_000L;
+    // Poll pause after a transient storage failure, in consumer ticks (DELAY_PERIOD_IN_MS).
+    public static final int DEFAULT_BUSY_PAUSE_MIN_TICKS = 1;
+    public static final int DEFAULT_BUSY_PAUSE_MAX_TICKS = 3;
+    public static final long DEFAULT_IDLE_MAX_PAUSE_IN_MS = 32_000L;
+    public static final long BUSY_WARN_INTERVAL_IN_MS = 60_000L;
+    // Bound on cause-chain walks, so a cyclic chain cannot loop.
+    public static final int MAX_CAUSE_DEPTH = 5;
+    public static final long DEFAULT_REGISTRY_CACHE_IN_MS = 30_000L;
+    public static final int DEFAULT_REGISTRY_MAX_ATTEMPTS = 2;
+    public static final long DEFAULT_REGISTRY_LOOKUP_CACHE_IN_MS = 10_000L;
+    // Bounds the per-name lookup cache, so lookups of many wrong names cannot grow it unboundedly.
+    public static final int REGISTRY_LOOKUP_CACHE_MAX_ENTRIES = 10_000;
+    // Lock stripes for queue create/adopt/deactivate; unrelated names rarely share one.
+    public static final int QUEUE_LOCK_STRIPES = 64;
+    public static final long DEFAULT_REGISTRY_RETRY_MIN_DELAY_IN_MS = 50L;
+    public static final long DEFAULT_REGISTRY_RETRY_MAX_DELAY_IN_MS = 150L;
 
     /**
      * Ceiling on a single {@code MessageHandler.handle} call, overridable per queue and always
@@ -94,14 +110,16 @@ public class Constants {
     /** How long a worker waits for a handler thread before the batch is refused. */
     public static final long HANDLER_SATURATION_GRACE_IN_MS = 1_000L;
 
-    public static final int ACTIVE_SHARD_REFRESH_SECONDS = 5;
 
     public static final boolean DEFAULT_METRICS_ENABLED = true;
 
-    /**
-     * How often the queue-depth snapshot behind the per-queue gauges may be refreshed. This is the
-     * only metric whose value costs a storage read, so the interval - not the scrape frequency - is
-     * what bounds its cost.
-     */
-    public static final long QUEUE_DEPTH_REFRESH_IN_MS = 30_000L;
+    // Queue depth: the leader publishes one shared snapshot, every instance reads it.
+    public static final long DEFAULT_QUEUE_DEPTH_PUBLISH_IN_MS = 60_000L;
+    public static final long DEFAULT_QUEUE_DEPTH_READ_IN_MS = 20_000L;
+    public static final long MIN_QUEUE_DEPTH_PUBLISH_IN_MS = 10_000L;
+    public static final long MIN_QUEUE_DEPTH_READ_IN_MS = 5_000L;
+    /** Snapshot TTL in publish intervals: if no leader publishes, stale depth disappears. */
+    public static final int QUEUE_DEPTH_TTL_FACTOR = 3;
+    /** Queues per snapshot record: ~50 KB at ~100 bytes a queue, well inside a 128 KB write block. */
+    public static final int QUEUE_DEPTH_CHUNK_SIZE = 500;
 }

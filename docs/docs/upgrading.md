@@ -156,6 +156,32 @@ it will now corrupt the message. Handlers that simply used the value need no cha
 A literal `int.class` queue was separately broken — it threw `ClassCastException` on every message,
 while boxed `Integer` always worked — and now behaves as `Integer.class` already did.
 
+## Aerospike load: defaults that changed
+
+All tunable through `IgnisMQSettings` (see [configuration](api/configuration.md#ignismqsettings)).
+
+- **Queue depth is computed by the leader only** and shared through one record. `ignismq.queue.*`
+  depth gauges are exported by the leader alone: aggregate with `max`, not `sum`.
+  `getQueueStats()` no longer reads storage.
+- **Active-shard refresh is 8 s +/- 50%** (was a fixed 5 s).
+- **Idle queues back off** (`consumer.idleMaxPauseMs`, 32 s): a message published on another
+  instance into a drained queue can take up to ~33 s to be picked up (was up to ~12 s). A local
+  publish wakes the queue at once. Set `0` for the old behaviour.
+- **New queues are pointers-only** (`magazine.metadataMode`). Every instance must run this version
+  before the first new queue is created: older versions never see such a queue's shards as active.
+  Existing queues keep their mode. Set `POINTERS_AND_COUNTERS` during a rolling upgrade.
+- **The ignisMQ Aerospike client applies the whole `AerospikeConfiguration`**: `replica` (was fixed
+  `MASTER_PROLES`), `rackId`/`rackAware`, `maxSocketIdle`, and the query settings. Batch reads now use
+  the configured retries and timeouts instead of Aerospike's defaults.
+- **Registry listings are cached for 30 s** and use their own retry (2 attempts), not the
+  application's Aerospike `retries`. A queue created on another instance can take up to 30 s longer
+  to be adopted through `refreshQueues()`.
+- **`getQueue` adopts a queue created on another instance** (one key read, result reused for
+  `registry.lookupCacheMs`, 10 s). Drop any `refreshQueues()`-on-miss workaround. A name looked up
+  before it was created elsewhere stays not-found for up to 10 s.
+- **KEY_BUSY and other transient failures pause a queue's polls for 1-3 s** and log one WARN per
+  minute per queue instead of an ERROR with a stack per event.
+
 ## Correctness changes you are unlikely to object to
 
 - **A message is no longer deleted when the sideline transfer failed.** In 1.x the source record was

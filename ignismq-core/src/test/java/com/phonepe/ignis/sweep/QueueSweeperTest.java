@@ -18,6 +18,7 @@ package com.phonepe.ignis.sweep;
 
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.common.MagazineRegistry;
+import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.service.AerospikeQueueService;
@@ -69,8 +70,8 @@ class QueueSweeperTest extends AerospikeTestBase {
         storageClient = mock(StorageClient.class);
         when(storageClient.getClient()).thenReturn(aerospikeClient);
         baseStorage = createBaseStorage();
-        sweeper = new QueueSweeper(service, CLIENT_ID, baseStorage, storageClient, FARM_ID,
-                new IgnisMetrics(new SimpleMeterRegistry()), null);
+        sweeper = new QueueSweeper(service, new SweepTarget(CLIENT_ID, FARM_ID, baseStorage, storageClient),
+                new IgnisMetrics(new SimpleMeterRegistry()), null, MagazineConfig.builder().build());
         storage = AerospikeStorage.<String>builder()
                 .clazz(String.class)
                 .storageConfig(AerospikeStorageConfig.builder()
@@ -293,9 +294,8 @@ class QueueSweeperTest extends AerospikeTestBase {
         final QueueEntity entity = store(queue, 0L);
         final Magazine<String> main = spy(magazine(queue));
         final Magazine<String> sideline = spy(magazine(Utils.getSidelineQueueName(queue)));
-        final QueueSweeper reusing = new QueueSweeper(service, CLIENT_ID, baseStorage, storageClient,
-                FARM_ID, new IgnisMetrics(new SimpleMeterRegistry()),
-                name -> new MagazineRegistry.QueueMagazines(main, sideline));
+        final QueueSweeper reusing = new QueueSweeper(service, new SweepTarget(CLIENT_ID, FARM_ID, baseStorage, storageClient), new IgnisMetrics(new SimpleMeterRegistry()),
+                name -> new MagazineRegistry.QueueMagazines(main, sideline), MagazineConfig.builder().build());
 
         main.load("orphan");
         main.fire();
@@ -319,8 +319,7 @@ class QueueSweeperTest extends AerospikeTestBase {
     void testSweepQueueBuildsItsOwnWhenTheRegistryHasNothing() {
         final String queue = "SWEEP_REGISTRY_MISS";
         final QueueEntity entity = store(queue, 0L);
-        final QueueSweeper missing = new QueueSweeper(service, CLIENT_ID, baseStorage, storageClient,
-                FARM_ID, new IgnisMetrics(new SimpleMeterRegistry()), name -> null);
+        final QueueSweeper missing = new QueueSweeper(service, new SweepTarget(CLIENT_ID, FARM_ID, baseStorage, storageClient), new IgnisMetrics(new SimpleMeterRegistry()), name -> null, MagazineConfig.builder().build());
 
         final Magazine<String> magazine = magazine(queue);
         magazine.load("orphan");
@@ -343,8 +342,8 @@ class QueueSweeperTest extends AerospikeTestBase {
         final String queue = "SWEEP_FOLDED";
         final QueueEntity entity = store(queue, 0L);
         final SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        final QueueSweeper folded = new QueueSweeper(service, CLIENT_ID, baseStorage, storageClient, FARM_ID,
-                new IgnisMetrics(registry, true, true), name -> null);
+        final QueueSweeper folded = new QueueSweeper(service, new SweepTarget(CLIENT_ID, FARM_ID, baseStorage, storageClient),
+                new IgnisMetrics(registry, true, true), name -> null, MagazineConfig.builder().build());
 
         folded.sweepQueue(queue, entity);
 
@@ -366,8 +365,8 @@ class QueueSweeperTest extends AerospikeTestBase {
         final String queue = "SWEEP_PER_QUEUE";
         final QueueEntity entity = store(queue, 0L);
         final SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        final QueueSweeper perQueue = new QueueSweeper(service, CLIENT_ID, baseStorage, storageClient, FARM_ID,
-                new IgnisMetrics(registry, true, false), name -> null);
+        final QueueSweeper perQueue = new QueueSweeper(service, new SweepTarget(CLIENT_ID, FARM_ID, baseStorage, storageClient),
+                new IgnisMetrics(registry, true, false), name -> null, MagazineConfig.builder().build());
 
         perQueue.sweepQueue(queue, entity);
 
@@ -425,14 +424,14 @@ class QueueSweeperTest extends AerospikeTestBase {
         final QueueEntity entity = store(queue, 0L);
 
         final SimpleMeterRegistry off = new SimpleMeterRegistry();
-        new QueueSweeper(service, CLIENT_ID, baseStorage, storageClient, FARM_ID,
-                new IgnisMetrics(off, false), null)
+        new QueueSweeper(service, new SweepTarget(CLIENT_ID, FARM_ID, baseStorage, storageClient),
+                new IgnisMetrics(off, false), null, MagazineConfig.builder().build())
                 .sweep(queue, entity, magazine(queue), magazine(Utils.getSidelineQueueName(queue)));
         assertNull(off.find(IgnisMetrics.SWEEP).timer());
 
         final SimpleMeterRegistry on = new SimpleMeterRegistry();
-        new QueueSweeper(service, CLIENT_ID, baseStorage, storageClient, FARM_ID,
-                new IgnisMetrics(on, true), null)
+        new QueueSweeper(service, new SweepTarget(CLIENT_ID, FARM_ID, baseStorage, storageClient),
+                new IgnisMetrics(on, true), null, MagazineConfig.builder().build())
                 .sweep(queue, entity, magazine(queue), magazine(Utils.getSidelineQueueName(queue)));
         assertNotNull(on.find(IgnisMetrics.SWEEP).timer());
     }
@@ -445,8 +444,8 @@ class QueueSweeperTest extends AerospikeTestBase {
     void testSweepQueueSwallowsAFailure() {
         final StorageClient broken = mock(StorageClient.class);
         when(broken.getClient()).thenThrow(new IllegalStateException("broken"));
-        final QueueSweeper failing = new QueueSweeper(service, CLIENT_ID, baseStorage, broken, FARM_ID,
-                new IgnisMetrics(new SimpleMeterRegistry()), null);
+        final QueueSweeper failing = new QueueSweeper(service, new SweepTarget(CLIENT_ID, FARM_ID, baseStorage, broken),
+                new IgnisMetrics(new SimpleMeterRegistry()), null, MagazineConfig.builder().build());
 
         assertDoesNotThrow(() -> failing.sweepQueue("NEVER_EXISTED", store("NEVER_EXISTED", 0L)),
                 "one unsweepable queue must not abort the pass");

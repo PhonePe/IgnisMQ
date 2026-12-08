@@ -16,6 +16,7 @@
 
 package com.phonepe.ignis;
 
+import com.phonepe.ignis.config.RegistryConfig;
 import com.aerospike.client.Bin;
 import com.aerospike.client.Key;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -47,6 +48,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import com.aerospike.client.policy.Policy;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.*;
@@ -56,11 +58,6 @@ import static org.mockito.Mockito.*;
 
 class IgnisMQManagerTest extends AerospikeTestBase {
     private static final String MESSAGE_HANDLER_TYPE = "messageHandler";
-
-    private static void assertIgnisError(ErrorCode expected, Executable executable) {
-        final IgnisMQException exception = Assertions.assertThrows(IgnisMQException.class, executable);
-        Assertions.assertEquals(expected, exception.getErrorCode());
-    }
 
     private StorageClient<com.aerospike.client.IAerospikeClient> storageClient;
     private IgnisMQManager ignisMQManager;
@@ -75,7 +72,9 @@ class IgnisMQManagerTest extends AerospikeTestBase {
         metricRegistry = new SimpleMeterRegistry();
         ignisMQManager = new IgnisMQManager(
                 CLIENT_ID, createBaseStorage(), new ObjectMapper(), metricRegistry,
-                storageClient, mock(CuratorFramework.class), FARM_ID, null);
+                storageClient, mock(CuratorFramework.class), FARM_ID,
+                // Uncached: the refresh tests write the registry the way another instance would.
+                IgnisMQSettings.builder().registry(RegistryConfig.builder().cacheMs(0).build()).build());
         aerospikeQueueService = spy(createQueueService());
 
         Field f = IgnisMQManager.class.getDeclaredField("queueService");
@@ -463,6 +462,88 @@ class IgnisMQManagerTest extends AerospikeTestBase {
         Assertions.assertNotNull(ignisMQManager.getAllQueues().get("REFRESH_QUEUE"));
     }
 
+    @Test
+    void testGetQueueAdoptsAQueueStoredByAnotherInstance() throws Exception {
+        final com.aerospike.client.IAerospikeClient client = spy(aerospikeClient);
+        // Built first: registering handlers refreshes, which would adopt an already stored queue.
+        final IgnisMQManager manager = managerOver(client);
+        final AerospikeQueueService realService = storeElsewhere("ADOPT_QUEUE", storedEntity(true, 2));
+        try {
+            final IQueue<String> queue = manager.getQueue("ADOPT_QUEUE");
+
+            assertSame(queue, manager.getQueue("ADOPT_QUEUE"));
+            assertEquals(2, ((MagazineQueue<?>) queue).getNoOfConsumers());
+            assertTrue(queue.publish("m"));
+            verify(client, times(1)).get(any(Policy.class), argThat(registryKey("ADOPT_QUEUE")));
+        } finally {
+            manager.stop();
+            realService.updateState("ADOPT_QUEUE", false);
+        }
+    }
+
+    @Test
+    void testAMissIsReadOncePerNameWhateverTheCallers() throws Exception {
+        final com.aerospike.client.IAerospikeClient client = spy(aerospikeClient);
+        final IgnisMQManager manager = managerOver(client);
+        try {
+            final List<Thread> threads = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                threads.add(new Thread(() -> assertIgnisError(ErrorCode.QUEUE_NOT_FOUND,
+                        () -> manager.getQueue("WRONG_NAME"))));
+            }
+            threads.forEach(Thread::start);
+            for (Thread thread : threads) {
+                thread.join();
+            }
+            assertIgnisError(ErrorCode.QUEUE_NOT_FOUND, () -> manager.getQueue("WRONG_NAME"));
+
+            verify(client, times(1)).get(any(Policy.class), argThat(registryKey("WRONG_NAME")));
+        } finally {
+            manager.stop();
+        }
+    }
+
+    @Test
+    void testAnInactiveOrExpiredStoredQueueIsNotAdopted() {
+        storeElsewhere("INACTIVE_QUEUE", storedEntity(false, 1));
+        final QueueEntity expired = storedEntity(true, 1);
+        expired.setCreatedAt(System.currentTimeMillis() - 301_000L);
+        createQueueService().store("EXPIRED_QUEUE", expired, 1200);
+
+        assertIgnisError(ErrorCode.QUEUE_NOT_FOUND, () -> ignisMQManager.getQueue("INACTIVE_QUEUE"));
+        assertIgnisError(ErrorCode.QUEUE_NOT_FOUND, () -> ignisMQManager.getQueue("EXPIRED_QUEUE"));
+        assertTrue(ignisMQManager.getAllQueues().isEmpty());
+    }
+
+    @Test
+    void testConcurrentGetQueueAndRefreshAdoptOnce() throws Exception {
+        final AerospikeQueueService realService = storeElsewhere("RACE_QUEUE", storedEntity(true, 1));
+        final Set<IQueue<?>> seen = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
+        final List<Thread> threads = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            threads.add(new Thread(() -> seen.add(ignisMQManager.getQueue("RACE_QUEUE"))));
+        }
+        threads.add(new Thread(ignisMQManager::refreshQueues));
+        threads.forEach(Thread::start);
+        for (Thread thread : threads) {
+            thread.join();
+        }
+
+        assertEquals(1, seen.size());
+        assertSame(seen.iterator().next(), ignisMQManager.getAllQueues().get("RACE_QUEUE"));
+        realService.updateState("RACE_QUEUE", false);
+    }
+
+    @Test
+    void testADeactivatedQueueIsNotReadoptedFromTheLookupCache() {
+        storeElsewhere("GONE_QUEUE", storedEntity(true, 1));
+        ignisMQManager.getQueue("GONE_QUEUE");
+
+        ignisMQManager.deactivateQueue("GONE_QUEUE");
+
+        assertIgnisError(ErrorCode.QUEUE_NOT_FOUND, () -> ignisMQManager.getQueue("GONE_QUEUE"));
+    }
+
     /**
      * The upgrade path for every queue that exists today. A queue created before the handler
      * timeout was configurable has no such bin, which reads back as zero - and zero is not merely
@@ -673,5 +754,42 @@ class IgnisMQManagerTest extends AerospikeTestBase {
     @Test
     void testGetTaskInitializer() {
         Assertions.assertNotNull(ignisMQManager.getTaskInitializer());
+    }
+
+    private static void assertIgnisError(ErrorCode expected, Executable executable) {
+        final IgnisMQException exception = Assertions.assertThrows(IgnisMQException.class, executable);
+        Assertions.assertEquals(expected, exception.getErrorCode());
+    }
+
+    private static QueueEntity storedEntity(final boolean active, final int concurrency) {
+        return QueueEntity.builder()
+                .active(active).shards(1).queueExpiry(300).messageExpiry(60)
+                .concurrency(concurrency).messageHandlerType(MESSAGE_HANDLER_TYPE)
+                .shovelConcurrency(0).shovelTimeIntervalInSecs(0)
+                .createdAt(System.currentTimeMillis())
+                .sweepDuration(20 * 60 * 1000L)
+                .build();
+    }
+
+    /** Stores a queue in the shared registry, as another instance would. */
+    private AerospikeQueueService storeElsewhere(final String name, final QueueEntity entity) {
+        final AerospikeQueueService realService = createQueueService();
+        realService.store(name, entity, 1200);
+        return realService;
+    }
+
+    /** A second manager whose Aerospike client the test can count reads on. */
+    private IgnisMQManager managerOver(final com.aerospike.client.IAerospikeClient client) {
+        final StorageClient<com.aerospike.client.IAerospikeClient> counted = mock(StorageClient.class);
+        when(counted.getClient()).thenReturn(client);
+        final IgnisMQManager manager = new IgnisMQManager(CLIENT_ID, createBaseStorage(), new ObjectMapper(),
+                new SimpleMeterRegistry(), counted, mock(CuratorFramework.class), FARM_ID, null);
+        manager.initialiseMessageHandlers(Map.of(MESSAGE_HANDLER_TYPE,
+                new AbstractMap.SimpleEntry<>(String.class, new TestMessageHandler())));
+        return manager;
+    }
+
+    private static org.mockito.ArgumentMatcher<com.aerospike.client.Key> registryKey(final String name) {
+        return key -> key != null && key.userKey != null && name.equals(key.userKey.getObject());
     }
 }

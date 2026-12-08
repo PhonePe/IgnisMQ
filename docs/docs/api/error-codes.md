@@ -9,7 +9,7 @@ Complete error code reference for IgnisMQ.
 | Error Code | Description | Thrown By | Common Cause | Resolution |
 |---|---|---|---|---|
 | `QUEUE_ALREADY_EXISTS` | Queue name already taken | `createQueue()` | Duplicate name | Use unique name or check `getAllQueues()` |
-| `QUEUE_NOT_FOUND` | Queue not in memory | `getQueue()` | Not created/expired/deactivated | Create queue first, check lifecycle |
+| `QUEUE_NOT_FOUND` | Queue not stored, inactive or expired | `getQueue()` | Not created/expired/deactivated | Create queue first, check lifecycle |
 | `NOT_IMPLEMENTED` | Unsupported storage | Nothing today | Unreachable: `BaseStorage` is sealed to `AerospikeStorage` | — |
 | `AEROSPIKE_ERROR` | Aerospike failure | `AerospikeQueueService` | Network/timeout/namespace | Check connectivity, retries |
 | `INVALID_REQUEST` | Validation failed | `createQueue()` | `queueExpiry < messageExpiry`, or a TTL over the allowed maximum. **Bean-validation annotations such as `@NotBlank` are not run by `createQueue`** | Fix request |

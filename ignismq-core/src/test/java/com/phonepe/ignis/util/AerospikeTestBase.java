@@ -20,13 +20,13 @@ import com.aerospike.client.AerospikeClient;
 import com.aerospike.client.Host;
 import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.policy.ClientPolicy;
+import com.aerospike.client.policy.InfoPolicy;
 import com.phonepe.aerospike.config.AerospikeConfiguration;
 import com.phonepe.aerospike.config.AerospikeHost;
+import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.service.AerospikeQueueService;
 import com.phonepe.ignis.storage.AerospikeStorage;
 import com.phonepe.ignis.storage.BaseStorage;
-import io.appform.testcontainers.aerospike.AerospikeContainerConfiguration;
-import io.appform.testcontainers.aerospike.container.AerospikeContainer;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,29 +38,25 @@ import java.util.List;
  */
 @Slf4j
 public abstract class AerospikeTestBase {
-    public static final String AEROSPIKE_HOST = "localhost";
-    public static final String AEROSPIKE_DOCKER_IMAGE = "aerospike/aerospike-server:6.2.0.7";
-    public static final String AEROSPIKE_NAMESPACE = "ignismq";
-    public static final int AEROSPIKE_PORT = 3000;
+    public static final String AEROSPIKE_NAMESPACE = AerospikeTestContainer.NAMESPACE;
     public static final String CLIENT_ID = "CLIENT_ID";
     public static final String FARM_ID = "AB1";
-
-    private static final AerospikeContainer AEROSPIKE_DOCKER_CONTAINER;
+    // Aerospike's 1 s defaults are too short for connect and truncate on a loaded CI runner.
+    private static final int FIXTURE_TIMEOUT_MS = 10_000;
+    private static final InfoPolicy TRUNCATE_POLICY = new InfoPolicy();
 
     static {
-        AerospikeContainerConfiguration config = new AerospikeContainerConfiguration(
-                true, AEROSPIKE_DOCKER_IMAGE, AEROSPIKE_NAMESPACE, AEROSPIKE_HOST, AEROSPIKE_PORT);
-        config.setWaitTimeoutInSeconds(300L);
-        AEROSPIKE_DOCKER_CONTAINER = new AerospikeContainer(config);
-        AEROSPIKE_DOCKER_CONTAINER.start();
+        TRUNCATE_POLICY.timeout = FIXTURE_TIMEOUT_MS;
     }
 
     protected IAerospikeClient aerospikeClient;
 
     @BeforeEach
     public void setUpAerospikeClient() {
-        aerospikeClient = new AerospikeClient(new ClientPolicy(),
-                new Host(AEROSPIKE_DOCKER_CONTAINER.getHost(), AEROSPIKE_DOCKER_CONTAINER.getConnectionPort()));
+        final ClientPolicy clientPolicy = new ClientPolicy();
+        clientPolicy.timeout = FIXTURE_TIMEOUT_MS;
+        aerospikeClient = new AerospikeClient(clientPolicy,
+                new Host(getContainerHost(), getContainerPort()));
         truncateNamespace();
     }
 
@@ -74,17 +70,15 @@ public abstract class AerospikeTestBase {
     }
 
     protected static String getContainerHost() {
-        return AEROSPIKE_DOCKER_CONTAINER.getHost();
+        return AerospikeTestContainer.host();
     }
 
     protected static int getContainerPort() {
-        return AEROSPIKE_DOCKER_CONTAINER.getConnectionPort();
+        return AerospikeTestContainer.port();
     }
 
     protected void truncateNamespace() {
-        aerospikeClient.truncate(
-                ((AerospikeClient) aerospikeClient).getInfoPolicyDefault(),
-                AEROSPIKE_NAMESPACE, null, null);
+        aerospikeClient.truncate(TRUNCATE_POLICY, AEROSPIKE_NAMESPACE, null, null);
     }
 
     protected AerospikeConfiguration getAerospikeConfiguration() {
@@ -110,7 +104,7 @@ public abstract class AerospikeTestBase {
 
     protected AerospikeQueueService createQueueService() {
         return new AerospikeQueueService(
-                aerospikeClient, getAerospikeConfiguration(),
+                aerospikeClient, RegistryConfig.builder().build(),
                 AEROSPIKE_NAMESPACE, CLIENT_ID, FARM_ID);
     }
 }

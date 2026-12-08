@@ -121,9 +121,9 @@ is running hotter than the traffic justifies.
 
 ### 11. Control-pool starvation — `ignismq.pool.tasks.due{pool=control} > 0` sustained
 
-**Severity: high.** The control pool is fixed at two threads and runs the queue watcher and the
-sweeper. If tasks are overdue there, queue changes are not being picked up and sweeps are not
-running. This pool is deliberately isolated from user code, so a sustained value points at a stuck
+**Severity: high.** The control pool is fixed at four threads and runs the queue watcher, the
+sweeper and the queue-depth publish/read tasks. If tasks are overdue there, queue changes are not
+being picked up, sweeps are not running and depth goes stale. This pool is deliberately isolated from user code, so a sustained value points at a stuck
 sweep rather than at slow handlers.
 
 ### 12. Worker saturation — `ignismq.pool.threads{pool=worker}` at `ignismq.pool.threads.max`

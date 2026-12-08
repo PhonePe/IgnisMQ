@@ -18,16 +18,30 @@ package com.phonepe.ignis.service;
 
 import com.aerospike.client.Bin;
 import com.aerospike.client.Key;
+import com.aerospike.client.IAerospikeClient;
+import com.aerospike.client.policy.QueryPolicy;
+import com.aerospike.client.query.Statement;
 import com.phonepe.ignis.config.BatchingConfig;
+import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.entity.QueueEntity;
+import com.phonepe.ignis.metric.QueueStat;
+import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.util.AerospikeTestBase;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.stream.IntStream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
 
 class AerospikeQueueServiceTest extends AerospikeTestBase {
 
@@ -285,5 +299,121 @@ class AerospikeQueueServiceTest extends AerospikeTestBase {
     void testExistsReturnsTrue() {
         service.store("EXISTS_Q", buildEntity(true), 1200);
         assertTrue(service.exists("EXISTS_Q"));
+    }
+
+    @Test
+    void testConcurrentListingsShareOneQuery() {
+        final IAerospikeClient client = spy(aerospikeClient);
+        final AerospikeQueueService cached = new AerospikeQueueService(client, RegistryConfig.builder().build(),
+                AEROSPIKE_NAMESPACE, CLIENT_ID, FARM_ID);
+        cached.store("Q1", buildEntity(true), 1200);
+        final CountDownLatch start = new CountDownLatch(1);
+        final CompletableFuture<?>[] calls = IntStream.range(0, 8)
+                .mapToObj(i -> CompletableFuture.runAsync(() -> {
+                    try {
+                        start.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    assertTrue(cached.getQueues(true).containsKey("Q1"));
+                }))
+                .toArray(CompletableFuture[]::new);
+        start.countDown();
+        CompletableFuture.allOf(calls).join();
+
+        verify(client, times(1)).query(any(QueryPolicy.class), any(Statement.class));
+    }
+
+    @Test
+    void testALocalWritePatchesOnlyThatQueue() {
+        final AerospikeQueueService other = createQueueService();
+        service.store("Q1", buildEntity(true), 1200);
+        service.store("Q3", buildEntity(true), 1200);
+        assertEquals(2, service.getQueues(true).size());
+
+        other.store("Q2", buildEntity(true), 1200);
+        service.updateState("Q1", false);
+        service.updateConcurrency("Q3", 9);
+
+        final Map<String, QueueEntity> active = service.getQueues(true);
+        assertFalse(active.containsKey("Q1"), "a local deactivation is seen at once");
+        assertEquals(9, active.get("Q3").getConcurrency(), "a local update is seen at once");
+        assertFalse(active.containsKey("Q2"), "another instance's write waits for the cache to expire");
+        assertTrue(service.getQueues(false).containsKey("Q1"));
+    }
+
+    @Test
+    void testALocalWriteDoesNotExtendTheListingsLife() {
+        final AerospikeQueueService shortLived = new AerospikeQueueService(aerospikeClient,
+                RegistryConfig.builder().cacheMs(500).build(), AEROSPIKE_NAMESPACE, CLIENT_ID, FARM_ID);
+        shortLived.store("Q1", buildEntity(true), 1200);
+        shortLived.getQueues(true);
+        createQueueService().store("Q2", buildEntity(true), 1200);
+
+        await().pollDelay(Duration.ofMillis(300)).until(() -> true);
+        shortLived.updateConcurrency("Q1", 7);
+
+        await().pollDelay(Duration.ofMillis(300)).until(() -> true);
+
+        // 600 ms after the load: past its 500 ms, though only 300 ms after the patch.
+        assertTrue(shortLived.getQueues(true).containsKey("Q2"));
+    }
+
+    @Test
+    void testCallersGetTheirOwnCopy() {
+        service.store("Q1", buildEntity(true), 1200);
+        service.getQueues(true).clear();
+        assertTrue(service.getQueues(true).containsKey("Q1"));
+    }
+
+    @Test
+    void testQueueStatsRoundTripThroughOneRecord() {
+        assertTrue(service.getQueueStats().isEmpty(), "no snapshot yet");
+        service.store("Q1", buildEntity(true), 1200);
+
+        service.storeQueueStats(List.of(QueueStat.builder().name("Q1").published(10).consumed(4)
+                .sidelined(2).shovelled(1).build()), 60);
+
+        final QueueStat stat = service.getQueueStats().get(0);
+        assertEquals("Q1", stat.getName());
+        assertEquals(10, stat.getPublished());
+        assertEquals(6, stat.getUnConsumed());
+        assertEquals(2, stat.getSidelined());
+        assertEquals(1, stat.getShovelled());
+        assertTrue(stat.isActive());
+        assertEquals(1, service.getQueues(true).size(), "the snapshot never shows up as a queue");
+    }
+
+    @Test
+    void testALargeSnapshotIsSplitAcrossChunks() {
+        final int queues = Constants.QUEUE_DEPTH_CHUNK_SIZE * 2 + 7;
+        service.storeQueueStats(stats(queues), 60);
+
+        final List<QueueStat> read = service.getQueueStats();
+        assertEquals(queues, read.size());
+        assertEquals(queues, read.stream().map(QueueStat::getName).distinct().count());
+    }
+
+    /** Chunks left over from a bigger earlier snapshot must not leak back in. */
+    @Test
+    void testAShrunkSnapshotIgnoresOldChunks() {
+        service.storeQueueStats(stats(Constants.QUEUE_DEPTH_CHUNK_SIZE * 3), 60);
+        service.storeQueueStats(stats(3), 60);
+
+        assertEquals(3, service.getQueueStats().size());
+    }
+
+    @Test
+    void testAnEmptySnapshotReadsAsEmpty() {
+        service.storeQueueStats(stats(5), 60);
+        service.storeQueueStats(List.of(), 60);
+
+        assertTrue(service.getQueueStats().isEmpty());
+    }
+
+    private static List<QueueStat> stats(final int count) {
+        return IntStream.range(0, count)
+                .mapToObj(i -> QueueStat.builder().name("QUEUE_" + i).published(i).build())
+                .toList();
     }
 }

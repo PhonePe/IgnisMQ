@@ -16,10 +16,13 @@
 
 package com.phonepe.ignis.consumer;
 
+import com.aerospike.client.AerospikeException;
+import com.aerospike.client.ResultCode;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.config.BatchingConfig;
+import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.metric.QueueMeters;
 import com.phonepe.ignis.scheduler.HandlerExecutor;
 import com.phonepe.ignis.util.TestMessageHandler;
@@ -37,6 +40,7 @@ import java.util.*;
 import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -60,17 +64,6 @@ class MagazineConsumerTaskTest {
         sidelineMagazine = mock(Magazine.class);
         meters = QueueMeters.unmetered("TEST_QUEUE");
         when(magazine.getMagazineIdentifier()).thenReturn("TEST_QUEUE");
-    }
-
-    @SuppressWarnings("unchecked")
-    private static int messagesRetired(final Magazine<String> magazine) {
-        final ArgumentCaptor<Collection<MagazineData<String>>> batches =
-                ArgumentCaptor.forClass(Collection.class);
-        verify(magazine, atLeast(0)).deleteAll(batches.capture());
-        final ArgumentCaptor<MagazineData<String>> singles = ArgumentCaptor.forClass(MagazineData.class);
-        verify(magazine, atLeast(0)).delete(singles.capture());
-        return batches.getAllValues().stream().mapToInt(Collection::size).sum()
-                + singles.getAllValues().size();
     }
 
     @Test
@@ -281,7 +274,7 @@ class MagazineConsumerTaskTest {
         // the loop terminates on the budget at all, and asserting it against the real value would
         // cost this suite thirty seconds to learn nothing extra.
         new MagazineConsumerTask<>(magazine, sidelineMagazine, handler(true), new ObjectMapper(),
-                String.class, null, 1_000L, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters).run();
+                String.class, null, 1_000L, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build())).run();
         final long elapsed = System.currentTimeMillis() - started;
 
         assertTrue(elapsed < 15_000, "a backlogged consumer must hand its thread back; ran for " + elapsed + "ms");
@@ -344,14 +337,6 @@ class MagazineConsumerTaskTest {
         verify(magazine, never()).delete(any());
     }
 
-    private MagazineConsumerTask<String> batchTask(final MessageHandler<String> handler,
-                                                   final int maxBatchSize, final int maxWaitSeconds) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
-                String.class, BatchingConfig.builder()
-                .maxBatchSize(maxBatchSize).maxWaitTimeInSecs(maxWaitSeconds).build(),
-                Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters);
-    }
-
     /**
      * A handler that never returns must not hold the thread, and the batch it was given must be
      * sidelined rather than lost or silently deleted.
@@ -384,7 +369,7 @@ class MagazineConsumerTaskTest {
         try {
             final long started = System.currentTimeMillis();
             new MagazineConsumerTask<>(magazine, sidelineMagazine, hanging, new ObjectMapper(),
-                    String.class, null, 1_000L, executor, 300L, meters).run();
+                    String.class, null, 1_000L, executor, 300L, meters, new PollBackoff(ConsumerConfig.builder().build())).run();
             final long elapsed = System.currentTimeMillis() - started;
 
             assertTrue(elapsed < 20_000, "the consumer must not wait out a hung handler; waited " + elapsed + "ms");
@@ -429,22 +414,13 @@ class MagazineConsumerTaskTest {
 
         try {
             new MagazineConsumerTask<>(magazine, sidelineMagazine, hanging, new ObjectMapper(),
-                    String.class, null, 1_000L, executor, 300L, meters).run();
+                    String.class, null, 1_000L, executor, 300L, meters, new PollBackoff(ConsumerConfig.builder().build())).run();
 
             verify(sidelineMagazine, atLeastOnce()).load(any());
         } finally {
             release.countDown();
             executor.stop();
         }
-    }
-
-    private MagazineConsumerTask<String> batchTask(final MessageHandler<String> handler,
-                                                   final int maxBatchSize, final int maxWaitSeconds,
-                                                   final long runBudgetMillis) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
-                String.class, BatchingConfig.builder()
-                .maxBatchSize(maxBatchSize).maxWaitTimeInSecs(maxWaitSeconds).build(), runBudgetMillis,
-                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters);
     }
 
     /**
@@ -544,7 +520,7 @@ class MagazineConsumerTaskTest {
                 new ObjectMapper(), String.class,
                 BatchingConfig.builder().maxBatchSize(3).maxWaitTimeInSecs(1).build(),
                 Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS,
-                meters).run();
+                meters, new PollBackoff(ConsumerConfig.builder().build())).run();
 
         // The rejected batch is sidelined message by message; both accepted batches are deleted.
         verify(selfSidelining, times(3)).load(any());
@@ -678,7 +654,7 @@ class MagazineConsumerTaskTest {
 
         new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
                 Integer.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, meters).run();
+                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build())).run();
 
         assertTrue(handler.single.isEmpty(), "there is no message to hand to handle(M)");
         assertTrue(handler.batched.isEmpty(), "and no batch to hand to handle(List) either");
@@ -700,129 +676,6 @@ class MagazineConsumerTaskTest {
         integerBatchTask(acceptingIntegerHandler()).run();
 
         assertEquals(1, messagesRetired(magazine));
-    }
-
-    private MagazineConsumerTask<Integer> integerBatchTask(final MessageHandler<Integer> handler) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
-                Integer.class, BatchingConfig.builder().maxBatchSize(2).maxWaitTimeInSecs(1).build(),
-                Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters);
-    }
-
-    private static MessageHandler<Integer> rejectingIntegerHandler() {
-        return integerHandler(false);
-    }
-
-    private static MessageHandler<Integer> acceptingIntegerHandler() {
-        return integerHandler(true);
-    }
-
-    private static MessageHandler<Integer> integerHandler(final boolean outcome) {
-        return new MessageHandler<>() {
-            @Override
-            public Set<Class<?>> getIgnorableExceptions() {
-                return Set.of();
-            }
-
-            @Override
-            public boolean handle(final Integer message) {
-                return outcome;
-            }
-
-            @Override
-            public boolean handle(final List<Integer> messages) {
-                return outcome;
-            }
-        };
-    }
-
-    /**
-     * {@link DispatchRecordingHandler} for a type that has to go through the mapper.
-     */
-    private static final class IntegerDispatchRecordingHandler implements MessageHandler<Integer> {
-        private final List<Integer> single = Collections.synchronizedList(new ArrayList<>());
-        private final List<List<Integer>> batched = Collections.synchronizedList(new ArrayList<>());
-
-        @Override
-        public Set<Class<?>> getIgnorableExceptions() {
-            return Set.of();
-        }
-
-        @Override
-        public boolean handle(final Integer message) {
-            single.add(message);
-            return true;
-        }
-
-        @Override
-        public boolean handle(final List<Integer> messages) {
-            batched.add(List.copyOf(messages));
-            return true;
-        }
-    }
-
-    private <T> MagazineConsumerTask<T> selfSidelinedTask(final Magazine<String> selfSidelining,
-                                                          final MessageHandler<T> handler,
-                                                          final Class<T> clazz) {
-        return new MagazineConsumerTask<>(selfSidelining, selfSidelining, handler, new ObjectMapper(),
-                clazz, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, meters);
-    }
-
-    /**
-     * Records the shape of every batch the consumer hands over.
-     */
-    private static final class CapturingHandler implements MessageHandler<String> {
-        private final List<Integer> batchSizes = Collections.synchronizedList(new ArrayList<>());
-        private final boolean outcome;
-
-        private CapturingHandler(final boolean outcome) {
-            this.outcome = outcome;
-        }
-
-        @Override
-        public Set<Class<?>> getIgnorableExceptions() {
-            return Set.of();
-        }
-
-        @Override
-        public boolean handle(final String message) {
-            return outcome;
-        }
-
-        @Override
-        public boolean handle(final List<String> messages) {
-            batchSizes.add(messages.size());
-            return outcome;
-        }
-    }
-
-    /**
-     * Keeps the contents of every batch, which {@code CapturingHandler} reduces to a size.
-     */
-    private static final class RetainingHandler implements MessageHandler<String> {
-        private final List<List<String>> batches = Collections.synchronizedList(new ArrayList<>());
-
-        @Override
-        public Set<Class<?>> getIgnorableExceptions() {
-            return Set.of();
-        }
-
-        @Override
-        public boolean handle(final String message) {
-            return handle(List.of(message));
-        }
-
-        @Override
-        public boolean handle(final List<String> messages) {
-            batches.add(messages);
-            return true;
-        }
-    }
-
-    private void firesThen(final String message) {
-        when(magazine.fire())
-                .thenReturn(stringData(message))
-                .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
     }
 
     @Test
@@ -854,35 +707,164 @@ class MagazineConsumerTaskTest {
         assertTrue(handler.single.isEmpty());
     }
 
-    /**
-     * Records which overload was called, and delegates neither way.
-     */
-    private static final class DispatchRecordingHandler implements MessageHandler<String> {
-        private final List<String> single = Collections.synchronizedList(new ArrayList<>());
-        private final List<List<String>> batched = Collections.synchronizedList(new ArrayList<>());
+    @Test
+    void testKeyBusyPausesTheQueueForEveryConsumer() {
+        when(magazine.fire()).thenThrow(MagazineException.propagate(new AerospikeException(ResultCode.KEY_BUSY)));
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
 
-        @Override
-        public Set<Class<?>> getIgnorableExceptions() {
-            return Set.of();
-        }
+        consumer(backoff).run();
+        consumer(backoff).run();
 
-        @Override
-        public boolean handle(final String message) {
-            single.add(message);
-            return true;
-        }
+        assertTrue(backoff.paused(OptionalInt.empty()));
+        verify(magazine, times(1)).fire();
+    }
 
-        @Override
-        public boolean handle(final List<String> messages) {
-            batched.add(List.copyOf(messages));
-            return true;
-        }
+    @Test
+    void testNonTransientFailureDoesNotPause() {
+        when(magazine.fire()).thenThrow(new MagazineException(ErrorCode.INTERNAL_ERROR, "boom", null));
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+
+        consumer(backoff).run();
+        consumer(backoff).run();
+
+        assertFalse(backoff.paused(OptionalInt.empty()));
+        verify(magazine, times(2)).fire();
+    }
+
+    @Test
+    void testAnIdleQueuePausesUntilWoken() {
+        when(magazine.fire()).thenReturn(null);
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+
+        consumer(backoff).run();
+        consumer(backoff).run();
+        verify(magazine, times(1)).fire();
+
+        backoff.wake();
+        consumer(backoff).run();
+        verify(magazine, times(2)).fire();
+    }
+
+    @Test
+    void testActiveShardsEndTheIdlePause() {
+        when(magazine.fire()).thenReturn(null);
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+        consumer(backoff).run();
+
+        when(magazine.activeFireShardCount()).thenReturn(OptionalInt.of(0));
+        consumer(backoff).run();
+        verify(magazine, times(1)).fire();
+
+        when(magazine.activeFireShardCount()).thenReturn(OptionalInt.of(2));
+        consumer(backoff).run();
+        verify(magazine, times(2)).fire();
+    }
+
+    @Test
+    void testADeliveryDoesNotLeaveTheQueueIdle() {
+        when(magazine.fire()).thenReturn(MagazineData.<String>builder().data("\"m\"").build(), (MagazineData<String>) null);
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+
+        consumer(backoff).run();
+
+        assertFalse(backoff.paused(OptionalInt.empty()));
+    }
+
+    @Test
+    void testAFailedRunIsNotIdle() {
+        when(magazine.fire()).thenThrow(new MagazineException(ErrorCode.INTERNAL_ERROR, "boom", null));
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+
+        consumer(backoff).run();
+
+        assertFalse(backoff.paused(OptionalInt.empty()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static int messagesRetired(final Magazine<String> magazine) {
+        final ArgumentCaptor<Collection<MagazineData<String>>> batches =
+                ArgumentCaptor.forClass(Collection.class);
+        verify(magazine, atLeast(0)).deleteAll(batches.capture());
+        final ArgumentCaptor<MagazineData<String>> singles = ArgumentCaptor.forClass(MagazineData.class);
+        verify(magazine, atLeast(0)).delete(singles.capture());
+        return batches.getAllValues().stream().mapToInt(Collection::size).sum()
+                + singles.getAllValues().size();
+    }
+
+    private MagazineConsumerTask<String> batchTask(final MessageHandler<String> handler,
+                                                   final int maxBatchSize, final int maxWaitSeconds) {
+        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+                String.class, BatchingConfig.builder()
+                .maxBatchSize(maxBatchSize).maxWaitTimeInSecs(maxWaitSeconds).build(),
+                Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()));
+    }
+
+    private MagazineConsumerTask<String> batchTask(final MessageHandler<String> handler,
+                                                   final int maxBatchSize, final int maxWaitSeconds,
+                                                   final long runBudgetMillis) {
+        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+                String.class, BatchingConfig.builder()
+                .maxBatchSize(maxBatchSize).maxWaitTimeInSecs(maxWaitSeconds).build(), runBudgetMillis,
+                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()));
+    }
+
+    private MagazineConsumerTask<Integer> integerBatchTask(final MessageHandler<Integer> handler) {
+        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+                Integer.class, BatchingConfig.builder().maxBatchSize(2).maxWaitTimeInSecs(1).build(),
+                Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()));
+    }
+
+    private static MessageHandler<Integer> rejectingIntegerHandler() {
+        return integerHandler(false);
+    }
+
+    private static MessageHandler<Integer> acceptingIntegerHandler() {
+        return integerHandler(true);
+    }
+
+    private static MessageHandler<Integer> integerHandler(final boolean outcome) {
+        return new MessageHandler<>() {
+            @Override
+            public Set<Class<?>> getIgnorableExceptions() {
+                return Set.of();
+            }
+
+            @Override
+            public boolean handle(final Integer message) {
+                return outcome;
+            }
+
+            @Override
+            public boolean handle(final List<Integer> messages) {
+                return outcome;
+            }
+        };
+    }
+
+    private <T> MagazineConsumerTask<T> selfSidelinedTask(final Magazine<String> selfSidelining,
+                                                          final MessageHandler<T> handler,
+                                                          final Class<T> clazz) {
+        return new MagazineConsumerTask<>(selfSidelining, selfSidelining, handler, new ObjectMapper(),
+                clazz, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
+                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()));
+    }
+
+    private void firesThen(final String message) {
+        when(magazine.fire())
+                .thenReturn(stringData(message))
+                .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
+    }
+
+    private MagazineConsumerTask<String> consumer(final PollBackoff backoff) {
+        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler(true), new ObjectMapper(),
+                String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS,
+                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, backoff);
     }
 
     private MagazineConsumerTask<String> task(final MessageHandler<String> handler) {
         return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
                 String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS,
-                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters);
+                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()));
     }
 
     /**
@@ -963,5 +945,106 @@ class MagazineConsumerTaskTest {
                 throw new IllegalStateException("boom");
             }
         };
+    }
+
+    /**
+     * {@link DispatchRecordingHandler} for a type that has to go through the mapper.
+     */
+    private static final class IntegerDispatchRecordingHandler implements MessageHandler<Integer> {
+        private final List<Integer> single = Collections.synchronizedList(new ArrayList<>());
+        private final List<List<Integer>> batched = Collections.synchronizedList(new ArrayList<>());
+
+        @Override
+        public Set<Class<?>> getIgnorableExceptions() {
+            return Set.of();
+        }
+
+        @Override
+        public boolean handle(final Integer message) {
+            single.add(message);
+            return true;
+        }
+
+        @Override
+        public boolean handle(final List<Integer> messages) {
+            batched.add(List.copyOf(messages));
+            return true;
+        }
+    }
+
+    /**
+     * Records the shape of every batch the consumer hands over.
+     */
+    private static final class CapturingHandler implements MessageHandler<String> {
+        private final List<Integer> batchSizes = Collections.synchronizedList(new ArrayList<>());
+        private final boolean outcome;
+
+        private CapturingHandler(final boolean outcome) {
+            this.outcome = outcome;
+        }
+
+        @Override
+        public Set<Class<?>> getIgnorableExceptions() {
+            return Set.of();
+        }
+
+        @Override
+        public boolean handle(final String message) {
+            return outcome;
+        }
+
+        @Override
+        public boolean handle(final List<String> messages) {
+            batchSizes.add(messages.size());
+            return outcome;
+        }
+    }
+
+    /**
+     * Keeps the contents of every batch, which {@code CapturingHandler} reduces to a size.
+     */
+    private static final class RetainingHandler implements MessageHandler<String> {
+        private final List<List<String>> batches = Collections.synchronizedList(new ArrayList<>());
+
+        @Override
+        public Set<Class<?>> getIgnorableExceptions() {
+            return Set.of();
+        }
+
+        @Override
+        public boolean handle(final String message) {
+            return handle(List.of(message));
+        }
+
+        @Override
+        public boolean handle(final List<String> messages) {
+            batches.add(messages);
+            return true;
+        }
+    }
+
+    /**
+     * Records which overload was called, and delegates neither way.
+     */
+    private static final class DispatchRecordingHandler implements MessageHandler<String> {
+        private final List<String> single = Collections.synchronizedList(new ArrayList<>());
+        private final List<List<String>> batched = Collections.synchronizedList(new ArrayList<>());
+
+        @Override
+        public Set<Class<?>> getIgnorableExceptions() {
+            return Set.of();
+        }
+
+        @Override
+        public boolean handle(final String message) {
+            single.add(message);
+            return true;
+        }
+
+        @Override
+        public boolean handle(final List<String> messages) {
+            batched.add(List.copyOf(messages));
+            return true;
+        }
     }
 }

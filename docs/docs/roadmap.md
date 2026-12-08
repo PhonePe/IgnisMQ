@@ -122,12 +122,14 @@ yours to change. Listed because a limit you cannot see is worse than one you can
 | Setting | Fixed at | What it affects |
 |---|---|---|
 | Deduplication | Off | Publish-side suppression of identical payloads |
-| Active-shard refresh | 5 seconds | Steady-state read load, and wake-up latency on an idle queue |
 | Active-shard cache size | 1024 entries | How many queues one process can hold before it re-reads shard information. See below |
-| Fire-history recording | Always on | At most one batch write per active magazine per checkpoint window (`sweepDuration / 8`), shared across instances. Nothing for idle queues |
-| Fire-history depth | 32 checkpoints | How far back the sweeper can safely reach |
 | Metadata TTL | 2 x queue expiry | How long a queue's bookkeeping outlives its messages |
 | Shard count after creation | Immutable | A changed `shards` value on an existing queue is ignored |
+
+Now configurable through `IgnisMQSettings.magazine` (`MagazineConfig`), defaults in brackets:
+active-shard refresh (8 s, +/- 50% jitter), fire history (on, 32 checkpoints), in-flight write wait
+(1000 ms), Magazine retry (3 attempts, 20-200 ms jittered backoff) and metadata mode for new queues
+(`POINTERS_ONLY`, fixed per queue at creation; every instance must run Magazine 2.0.2+ first).
 
 ---
 

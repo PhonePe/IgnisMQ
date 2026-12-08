@@ -25,6 +25,8 @@ import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.metric.QueueMeters;
 import com.phonepe.ignis.scheduler.HandlerExecutor;
 import com.phonepe.ignis.scheduler.HandlerSaturatedException;
+import com.phonepe.ignis.storage.StorageFailures;
+import com.phonepe.ignis.utils.Constants;
 import com.phonepe.magazine.Magazine;
 import com.phonepe.magazine.entity.MagazineData;
 import com.phonepe.magazine.exception.ErrorCode;
@@ -53,6 +55,10 @@ public final class MagazineConsumerTask<M> implements Runnable {
     private final HandlerExecutor handlerExecutor;
     private final long handlerTimeoutMillis;
     private final QueueMeters meters;
+    private final PollBackoff backoff;
+    // Per run: messages fired, and whether the last poll was answered "nothing to fire".
+    private int fired;
+    private boolean drained;
 
     public MagazineConsumerTask(final Magazine<String> magazine,
                                 final Magazine<String> sidelineMagazine,
@@ -63,7 +69,9 @@ public final class MagazineConsumerTask<M> implements Runnable {
                                 final long runBudgetMillis,
                                 final HandlerExecutor handlerExecutor,
                                 final long handlerTimeoutMillis,
-                                final QueueMeters meters) {
+                                final QueueMeters meters,
+                                final PollBackoff backoff) {
+        this.backoff = Objects.requireNonNull(backoff, "backoff");
         this.handlerExecutor = Objects.requireNonNull(handlerExecutor, "handlerExecutor");
         this.meters = Objects.requireNonNull(meters, "meters");
         this.handlerTimeoutMillis = handlerTimeoutMillis;
@@ -83,6 +91,11 @@ public final class MagazineConsumerTask<M> implements Runnable {
 
     @Override
     public void run() {
+        if (backoff.paused(magazine.activeFireShardCount())) {
+            return;
+        }
+        fired = 0;
+        drained = false;
         try {
             log.debug("Started consumer for queue {}", magazine.getMagazineIdentifier());
             final long startTime = System.currentTimeMillis();
@@ -97,6 +110,9 @@ public final class MagazineConsumerTask<M> implements Runnable {
             log.error("Fatal!!! Consumer task interrupted for queue {}", magazine.getMagazineIdentifier(), e);
         } catch (Exception e) {
             log.error("Fatal!!! Error running consumer task...", e);
+        }
+        if (fired == 0 && drained) {
+            backoff.idle();
         }
     }
 
@@ -195,24 +211,32 @@ public final class MagazineConsumerTask<M> implements Runnable {
         return true;
     }
 
+    /** @return the next message, or null when there is none or the fire failed. */
     private MagazineData<String> fireFromMagazine() {
+        drained = false;
         try {
             final MagazineData<String> magazineData = magazine.fire();
             if (Objects.isNull(magazineData)) {
-                meters.polled(false);
-                return null;
+                return nothingToFire();
             }
             meters.polled(true);
+            fired++;
+            backoff.wake();
             return magazineData;
         } catch (MagazineException e) {
             if (e.getErrorCode().equals(ErrorCode.NOTHING_TO_FIRE)) {
-                meters.polled(false);
-                return null;
+                return nothingToFire();
             }
             logExceptionInFiring(e);
         } catch (Exception e) {
             logExceptionInFiring(e);
         }
+        return null;
+    }
+
+    private MagazineData<String> nothingToFire() {
+        meters.polled(false);
+        drained = true;
         return null;
     }
 
@@ -328,8 +352,28 @@ public final class MagazineConsumerTask<M> implements Runnable {
     }
 
     private void logExceptionInFiring(Exception e) {
+        if (StorageFailures.isTransient(e)) {
+            // Contention, not a fault: pause this queue's polls, no stack per event.
+            backoff.pause();
+            meters.pollBusy();
+            final int suppressed = backoff.warnable();
+            if (suppressed >= 0) {
+                log.warn("Transient storage failure firing from queue {}, pausing its polls ({} more " +
+                        "suppressed in the last minute): {}", magazine.getMagazineIdentifier(), suppressed,
+                        rootMessage(e));
+            }
+            return;
+        }
         log.error("Magazine exception in consumer task of queue {}. Gracefully ignoring..." +
                 " New task will be created once this is completed", magazine.getMagazineIdentifier(), e);
+    }
+
+    private static String rootMessage(final Throwable e) {
+        Throwable root = e;
+        for (int depth = 1; depth < Constants.MAX_CAUSE_DEPTH && Objects.nonNull(root.getCause()); depth++) {
+            root = root.getCause();
+        }
+        return root.getClass().getSimpleName() + ": " + root.getMessage();
     }
 
     private Boolean handle(final List<M> messages) throws Exception {

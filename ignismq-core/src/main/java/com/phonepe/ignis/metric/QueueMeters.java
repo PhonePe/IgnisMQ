@@ -49,6 +49,7 @@ public final class QueueMeters {
     private static final String SIDELINED_MESSAGES = "messages.sidelined";
     private static final String IGNORED_MESSAGES = "messages.ignored";
     private static final String BUDGET_EXHAUSTED = "budget.exhausted";
+    private static final String POLL_BUSY = "poll.busy";
     private static final String HANDLER_TIMEOUTS = "handler.timeouts";
     private static final String SHOVEL_MOVED = "shovel.moved";
     private static final String HANDLER_BATCH_SIZE = "handler.batch.size";
@@ -111,6 +112,11 @@ public final class QueueMeters {
 
     public void polled(final boolean gotMessage) {
         (gotMessage ? pollMessage : pollEmpty).increment();
+    }
+
+    /** A poll that hit a transient storage failure and paused the queue. */
+    public void pollBusy() {
+        counter(POLL_BUSY, IgnisMetrics.POLL, IgnisMetrics.TAG_RESULT, IgnisMetrics.BUSY).increment();
     }
 
     public void acked(final int count) {

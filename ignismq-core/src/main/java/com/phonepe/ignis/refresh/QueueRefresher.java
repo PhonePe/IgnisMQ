@@ -54,6 +54,11 @@ public final class QueueRefresher {
         resize(active, liveBefore);
     }
 
+    /** A queue past its expiry; evaluated here because the store has no clock of its own. */
+    public static boolean hasExpired(final QueueEntity entity) {
+        return entity.getCreatedAt() + (entity.getQueueExpiry() * 1000L) <= System.currentTimeMillis();
+    }
+
     /**
      * Expiry is evaluated here rather than by the store, which has no clock of its own.
      */
@@ -130,10 +135,6 @@ public final class QueueRefresher {
         }
         return queue.getShovelConfig().getConcurrency() != entity.getShovelConcurrency()
                 || queue.getShovelConfig().getTimeIntervalInSecs() != entity.getShovelTimeIntervalInSecs();
-    }
-
-    private static boolean hasExpired(final QueueEntity entity) {
-        return entity.getCreatedAt() + (entity.getQueueExpiry() * 1000L) <= System.currentTimeMillis();
     }
 
     /**

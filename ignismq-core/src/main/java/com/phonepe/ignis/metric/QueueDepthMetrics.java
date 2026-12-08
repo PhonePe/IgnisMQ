@@ -16,48 +16,118 @@
 
 package com.phonepe.ignis.metric;
 
+import com.phonepe.ignis.config.QueueDepthMetricsConfig;
+import com.phonepe.ignis.utils.Constants;
 import io.micrometer.core.instrument.Tags;
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.function.ToDoubleFunction;
 
 /**
- * Per-queue backlog gauges, all served from one shared snapshot refreshed at most once per
- * interval. Gauges are pulled, so reading storage per gauge per scrape would cost hundreds of
- * reads a minute purely to produce metrics.
+ * Queue depth, computed once for the cluster.
+ * <p>
+ * The leader reads every queue's metadata on {@code publishIntervalMs} and writes one shared
+ * snapshot; every instance reads that single record on {@code readIntervalMs}. Both run on the
+ * caller's scheduler, never on a metrics reporter thread. Per-queue gauges are exported by the
+ * leader only, so a dashboard sees each queue once rather than once per instance.
  */
 @Slf4j
 public final class QueueDepthMetrics {
+    private static final List<String> GAUGES = List.of(IgnisMetrics.QUEUE_DEPTH, IgnisMetrics.QUEUE_PUBLISHED,
+            IgnisMetrics.QUEUE_CONSUMED, IgnisMetrics.QUEUE_SIDELINED, IgnisMetrics.QUEUE_SHOVELLED);
 
     private final IgnisMetrics metrics;
-    private final Supplier<List<QueueStat>> stats;
-    private final long refreshIntervalMillis;
-    private final Set<String> registered = ConcurrentHashMap.newKeySet();
-    private final AtomicBoolean refreshing = new AtomicBoolean();
-
+    private final Supplier<List<QueueStat>> compute;
+    private final QueueStatsStore store;
+    private final int ttlSeconds;
+    private final BooleanSupplier leader;
+    @Getter
+    private final QueueDepthMetricsConfig config;
+    private final Set<String> gauged = ConcurrentHashMap.newKeySet();
+    /** Deactivated here but still in the snapshot until the next publish; never re-gauged. */
+    private final Set<String> retired = ConcurrentHashMap.newKeySet();
     private final AtomicReference<Map<String, QueueStat>> snapshot = new AtomicReference<>(Map.of());
-    private volatile long refreshedAt;
 
+    /**
+     * @param compute reads the depth of every queue held here; called on the leader only.
+     * @param leader  whether this instance currently leads; checked on every run.
+     */
     public QueueDepthMetrics(final IgnisMetrics metrics,
-                             final Supplier<List<QueueStat>> stats,
-                             final long refreshIntervalMillis) {
+                             final Supplier<List<QueueStat>> compute,
+                             final QueueStatsStore store,
+                             final BooleanSupplier leader,
+                             final QueueDepthMetricsConfig config) {
+        if (config.getPublishIntervalMs() < Constants.MIN_QUEUE_DEPTH_PUBLISH_IN_MS
+                || config.getReadIntervalMs() < Constants.MIN_QUEUE_DEPTH_READ_IN_MS) {
+            throw new IllegalArgumentException("queueDepthMetrics intervals below the minimum: publish >= "
+                    + Constants.MIN_QUEUE_DEPTH_PUBLISH_IN_MS + " ms, read >= "
+                    + Constants.MIN_QUEUE_DEPTH_READ_IN_MS + " ms");
+        }
         this.metrics = metrics;
-        this.stats = stats;
-        this.refreshIntervalMillis = refreshIntervalMillis;
+        this.compute = compute;
+        this.store = store;
+        this.ttlSeconds = (int) (config.getPublishIntervalMs() * Constants.QUEUE_DEPTH_TTL_FACTOR / 1000);
+        this.leader = leader;
+        this.config = config;
+    }
+
+    /** The last shared snapshot read by this instance. */
+    public List<QueueStat> snapshot() {
+        return List.copyOf(snapshot.get().values());
+    }
+
+    /** Leader only: computes every queue's depth and writes the shared snapshot. */
+    public void publish() {
+        if (!leader.getAsBoolean()) {
+            return;
+        }
+        try {
+            store.storeQueueStats(compute.get(), ttlSeconds);
+        } catch (Exception e) {
+            log.warn("Could not publish queue depth; instances keep the previous snapshot", e);
+        }
+    }
+
+    /** Every instance: reloads the shared snapshot and syncs the leader's gauges with it. */
+    public void refresh() {
+        try {
+            final Map<String, QueueStat> loaded = new HashMap<>();
+            store.getQueueStats().forEach(stat -> loaded.put(stat.getName(), stat));
+            snapshot.set(Map.copyOf(loaded));
+        } catch (Exception e) {
+            log.warn("Could not read queue depth; serving the previous snapshot", e);
+        }
+        syncGauges();
     }
 
     /**
-     * Idempotent: the queue watcher calls this on every refresh cycle.
+     * Removes a deactivated queue's gauges, its consumer count included (registered by the queue,
+     * but only deactivation knows it has gone).
      */
-    public void register(final String queueName) {
-        if (!metrics.isEnabled() || !registered.add(queueName)) {
-            return;
-        }
+    public void deregister(final String queueName) {
+        retired.add(queueName);
+        gauged.remove(queueName);
+        final Tags tags = Tags.of(IgnisMetrics.TAG_QUEUE, queueName);
+        GAUGES.forEach(name -> metrics.remove(name, tags));
+        metrics.remove(IgnisMetrics.QUEUE_CONSUMERS, tags);
+    }
+
+    private void syncGauges() {
+        final Set<String> published = snapshot.get().keySet();
+        retired.retainAll(published);
+        final Set<String> wanted = new HashSet<>(metrics.isEnabled() && leader.getAsBoolean() ? published : Set.of());
+        wanted.removeAll(retired);
+        new HashSet<>(gauged).stream().filter(name -> !wanted.contains(name)).forEach(this::removeGauges);
+        wanted.stream().filter(gauged::add).forEach(this::registerGauges);
+    }
+
+    private void registerGauges(final String queueName) {
         final Tags tags = Tags.of(IgnisMetrics.TAG_QUEUE, queueName);
         gauge(IgnisMetrics.QUEUE_DEPTH, tags, queueName, QueueStat::getUnConsumed);
         gauge(IgnisMetrics.QUEUE_PUBLISHED, tags, queueName, QueueStat::getPublished);
@@ -66,53 +136,17 @@ public final class QueueDepthMetrics {
         gauge(IgnisMetrics.QUEUE_SHOVELLED, tags, queueName, QueueStat::getShovelled);
     }
 
-    /**
-     * Without this a deactivated queue's gauges freeze at their last value and hold alerts open.
-     * <p>
-     * The consumer count is included even though {@link #register} does not create it: that gauge
-     * needs the live queue object, so the queue registers it, but deactivation is the only place
-     * that knows the queue has gone.
-     */
-    public void deregister(final String queueName) {
-        if (!registered.remove(queueName)) {
-            return;
-        }
+    private void removeGauges(final String queueName) {
+        gauged.remove(queueName);
         final Tags tags = Tags.of(IgnisMetrics.TAG_QUEUE, queueName);
-        for (String name : List.of(IgnisMetrics.QUEUE_DEPTH, IgnisMetrics.QUEUE_PUBLISHED,
-                IgnisMetrics.QUEUE_CONSUMED, IgnisMetrics.QUEUE_SIDELINED,
-                IgnisMetrics.QUEUE_SHOVELLED, IgnisMetrics.QUEUE_CONSUMERS)) {
-            metrics.remove(name, tags);
-        }
+        GAUGES.forEach(name -> metrics.remove(name, tags));
     }
 
     private void gauge(final String name, final Tags tags, final String queueName,
                        final ToDoubleFunction<QueueStat> value) {
         metrics.gauge(name, tags, this, self -> {
-            final QueueStat stat = self.current().get(queueName);
+            final QueueStat stat = self.snapshot.get().get(queueName);
             return Objects.isNull(stat) ? 0.0 : value.applyAsDouble(stat);
         });
-    }
-
-    private Map<String, QueueStat> current() {
-        if (System.currentTimeMillis() - refreshedAt < refreshIntervalMillis) {
-            return snapshot.get();
-        }
-        // One refresher at a time; everyone else keeps the previous snapshot.
-        if (!refreshing.compareAndSet(false, true)) {
-            return snapshot.get();
-        }
-        try {
-            final Map<String, QueueStat> refreshed = new HashMap<>();
-            stats.get().forEach(stat -> refreshed.put(stat.getName(), stat));
-            snapshot.set(refreshed);
-        } catch (Exception e) {
-            log.warn("Could not refresh queue depth metrics; serving the previous snapshot", e);
-        } finally {
-            // Stamped even on failure, so a failing backend is retried on the normal interval
-            // rather than on every scrape.
-            refreshedAt = System.currentTimeMillis();
-            refreshing.set(false);
-        }
-        return snapshot.get();
     }
 }

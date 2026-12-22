@@ -53,4 +53,8 @@ public class MagazineConfig {
 
     @Builder.Default
     MetadataMode metadataMode = MetadataMode.POINTERS_ONLY;
+
+    /** Deletes leave tombstones. Enterprise Edition only: set false on Community Edition. */
+    @Builder.Default
+    boolean durableDelete = true;
 }

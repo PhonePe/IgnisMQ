@@ -59,6 +59,7 @@ public final class MagazineStorageVisitor implements StorageVisitor<BaseMagazine
                         .recordTtl(recordTtlInSeconds)
                         .metaDataTtl(metaDataTtlInSeconds)
                         .retry(config.getRetry())
+                        .durableDelete(config.isDurableDelete())
                         .settings(MagazineSettings.builder()
                                 // Creation-time only: Magazine persists the mode with a new magazine
                                 // and an existing one keeps its own, whatever is passed here.

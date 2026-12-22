@@ -79,6 +79,7 @@ Process-wide tunables, passed as the manager's last constructor argument. `null`
 | `fireHistoryEnabled` / `fireHistoryEntries` | `true` / `32` | Delivery-time checkpoints the sweeper relies on. Disabling them leaves the sweeper blind. |
 | `inFlightWriteWaitMs` | `1000` | How long a consumer waits on a claimed slot whose write is still in flight. |
 | `retry` | 3 attempts, 20-200 ms | Magazine's retry of transient Aerospike failures (capped exponential backoff, full jitter). |
+| `durableDelete` | `true` | Deletes leave tombstones, so consumed messages cannot reappear after a cold restart and deletes replicate over XDR. **Aerospike Enterprise only: set `false` on Community Edition.** |
 | `metadataMode` | `POINTERS_ONLY` | Applies only to magazines created from now on; an existing queue keeps its own. Every instance must run Magazine 2.0.2+ before the first such queue is created. |
 
 ### QueueDepthMetricsConfig

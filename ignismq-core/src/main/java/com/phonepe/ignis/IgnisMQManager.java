@@ -22,6 +22,7 @@ import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.client.impl.AerospikeStoreClient;
 import com.phonepe.ignis.common.MagazineRegistry;
 import com.phonepe.ignis.common.MessageHandler;
+import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.config.MagazineConfig;
@@ -362,9 +363,12 @@ public final class IgnisMQManager {
         validateRequest(queueRequest);
         final long sweepDuration = queueRequest.getSweepDurationInMins() * 60 * 1000L;
         final long handlerTimeout = queueRequest.getHandlerTimeoutInMins() * 60 * 1000L;
+        final QueueType queueType = queueRequest.getQueueType();
+        final int queueExpiry = queueRequest.queueExpirySeconds();
+        final int messageExpiry = queueRequest.getMessageExpiry().toSeconds();
         IQueue<?> queue = createMagazine(
-                queueRequest.getName(), queueRequest.getShards(), queueRequest.getMessageExpiry().toSeconds(),
-                queueRequest.getQueueExpiry().toSeconds() * Constants.TTL_FACTOR_FOR_QUEUE_EXPIRY,
+                queueRequest.getName(), queueRequest.getShards(), messageExpiry,
+                queueType.metaDataTtl(queueExpiry),
                 queueRequest.getConcurrency(), queueRequest.getMessageHandlerType(), queueRequest.getShovelConfig(),
                 queueRequest.getBatchingConfig(), sweepDuration, handlerTimeout
         );
@@ -374,8 +378,9 @@ public final class IgnisMQManager {
                 queueRequest.getName(),
                 QueueEntity.builder()
                         .shards(queueRequest.getShards())
-                        .queueExpiry(queueRequest.getQueueExpiry().toSeconds())
-                        .messageExpiry(queueRequest.getMessageExpiry().toSeconds())
+                        .queueExpiry(queueExpiry)
+                        .messageExpiry(messageExpiry)
+                        .queueType(queueType)
                         .concurrency(queueRequest.getConcurrency())
                         .shovelConcurrency(Objects.nonNull(queueRequest.getShovelConfig())
                                 ? queueRequest.getShovelConfig().getConcurrency() : -1)
@@ -388,10 +393,8 @@ public final class IgnisMQManager {
                         .createdAt(System.currentTimeMillis())
                         .batchingConfig(queueRequest.getBatchingConfig())
                         .build(),
-                // Queue needs to be persisted for (queueExpiry + messageExpiry) to avoid magazine identifier clashes.
-                // And (queueExpiry > messageExpiry) ==> (queueExpiry * 2) >= (queueExpiry + messageExpiry),
-                // so factor = 2 is chosen
-                queueRequest.getQueueExpiry().toSeconds() * Constants.TTL_FACTOR_FOR_QUEUE_EXPIRY
+                // Ephemeral: kept for queueExpiry * 2 (>= queueExpiry + messageExpiry) to avoid name clashes.
+                queueType.registryTtl(queueExpiry)
         );
         ignisMQMap.put(queueRequest.getName(), queue);
         log.info("Queue '{}' successfully created", queueRequest.getName());
@@ -434,7 +437,7 @@ public final class IgnisMQManager {
                 .build()
                 : null;
         return createMagazine(queueName, entity.getShards(), entity.getMessageExpiry(),
-                entity.getQueueExpiry() * Constants.TTL_FACTOR_FOR_QUEUE_EXPIRY,
+                entity.metaDataTtl(),
                 entity.getConcurrency(), entity.getMessageHandlerType(), shovelConfig,
                 entity.getBatchingConfig(), entity.getSweepDuration(),
                 // Queues created before the timeout was configurable have no such bin, and read

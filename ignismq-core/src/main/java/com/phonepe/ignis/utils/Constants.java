@@ -69,6 +69,7 @@ public class Constants {
     public static final int REFRESH_INTERVAL_IN_MS = 5 * 60 * 1000; // 5 minutes
     public static final int MAX_CONSUMERS_ALLOWED = 100;
     public static final int TTL_FACTOR_FOR_QUEUE_EXPIRY = 2;
+    public static final int NEVER_EXPIRE = -1;
 
     public static final int SCHEDULER_BASE_THREADS = 2;
     /**

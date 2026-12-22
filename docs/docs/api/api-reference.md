@@ -12,7 +12,8 @@ The primary interface for interacting with a queue. Generic parameter `M` is the
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
-| `publish` | `boolean publish(M message) throws JsonProcessingException` | Serializes the message to JSON and loads it into the Magazine. Returns `true` on success. |
+| `publish` | `boolean publish(M message) throws JsonProcessingException` | Serializes the message to JSON and stores it with a generated id. Returns `true` on success. |
+| `publish` | `boolean publish(Message<M> message) throws JsonProcessingException` | Same, with an optional caller-supplied `id` (e.g. a business key, for idempotency) and `headers`. |
 | `getUnconsumedCount` | `long getUnconsumedCount()` | Returns `publishedCount - consumedCount`, floored at `0`. |
 | `getMetaData` | `QueueMetaData getMetaData()` | Returns a snapshot of published, consumed, sidelined, and shovelled counts. |
 | `getShardDepths` | `List<ShardDepth> getShardDepths()` | The same published and consumed counts split by shard of the main magazine, ordered by shard index. Publishing picks a shard at random, so an even spread is expected; a shard far above the others is one whose consumers are behind. |
@@ -244,7 +245,37 @@ User-implemented interface for processing messages consumed from a queue.
 |--------|-----------|-------------|
 | `handle` (single) | `boolean handle(M message) throws Exception` | Called for each message on a queue with **no** `batchingConfig`. Return `true` to mark as consumed, `false` to sideline it. |
 | `handle` (batch) | `boolean handle(List<M> messages) throws Exception` | Called for each flushed batch on a queue **with** a `batchingConfig`. Return `true` to mark all as consumed, `false` to sideline **all** of them. |
+| `handleEnvelope` | `default boolean handleEnvelope(Envelope<M> envelope) throws Exception` | What ignisMQ actually calls in single-message mode. Default: `handle(envelope.getPayload())`. Override to read the id, attempt count or headers. |
+| `handleEnvelopes` | `default boolean handleEnvelopes(List<Envelope<M>> envelopes) throws Exception` | What ignisMQ calls in batch mode. Default: `handle(payloads)`. **If you override one envelope method, override both.** |
 | `getIgnorableExceptions` | `Set<Class<?>> getIgnorableExceptions()` | Returns exception types that should **not** cause sidelining. When a thrown exception matches one of these types, the message is deleted instead of sidelined. |
+
+---
+
+## Message<M\>
+
+Input to `IQueue.publish(Message<M>)`. Build with `Message.of(payload)` or `Message.<M>builder()`.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `String` | Optional. Generated (time-ordered UUID) when null. A business key keeps the same id across publisher retries. |
+| `headers` | `Map<String, String>` | Optional, e.g. trace or tenant ids. Not stored when empty. |
+| `payload` | `M` | The message. |
+
+---
+
+## Envelope<M\>
+
+What a handler receives through `handleEnvelope` / `handleEnvelopes`. Every field is set by ignisMQ.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `String` | Message id; use it as the idempotency key. `null` for messages published before 2.2. |
+| `publishedAt` | `Long` | Epoch ms of publish. `null` for messages published before 2.2. |
+| `attempt` | `int` | Failed deliveries so far (sidelined, or abandoned by a crashed consumer). |
+| `headers` | `Map<String, String>` | As published. |
+| `sidelinedAt` | `Long` | Epoch ms of the last move to the sideline, else `null`. |
+| `lastError` | `String` | Why it was last sidelined: `rejected` (handler returned false), `ABANDONED`, or `<reason>: <exception class>: <message>` (≤ 256 chars). |
+| `payload` | `M` | The message. |
 
 ---
 

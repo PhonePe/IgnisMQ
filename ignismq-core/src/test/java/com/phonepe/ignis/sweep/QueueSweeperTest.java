@@ -16,6 +16,8 @@
 
 package com.phonepe.ignis.sweep;
 
+import com.phonepe.ignis.storage.EnvelopeAttributes;
+import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.common.MagazineRegistry;
 import com.phonepe.ignis.config.MagazineConfig;
@@ -122,6 +124,26 @@ class QueueSweeperTest extends AerospikeTestBase {
         assertEquals("undelivered-2", magazine.fire().getData());
     }
 
+    @Test
+    void reHomedMessageCountsTheAbandonedDeliveryAsAnAttempt() {
+        final String queue = "SWEEP_ABANDONED";
+        final QueueEntity entity = store(queue, 0L);
+        final Magazine<String> magazine = magazine(queue);
+        final Magazine<String> sideline = magazine(Utils.getSidelineQueueName(queue));
+
+        magazine.load("abandoned", EnvelopeAttributes.forPublish("order-1", null));
+        magazine.load("keeps the shard active");
+        magazine.fire();
+
+        sweepTwice(queue, entity, magazine, sideline);
+
+        final MagazineData<String> reHomed = sideline.fire();
+        final Envelope<String> envelope = EnvelopeAttributes.toEnvelope(reHomed.getAttributes(), reHomed.getData());
+        assertEquals("order-1", envelope.getId());
+        assertEquals(1, envelope.getAttempt());
+        assertEquals(EnvelopeAttributes.ABANDONED, envelope.getLastError());
+    }
+
     /**
      * A message claimed moments ago is in flight, not abandoned. No checkpoint reaches back a whole
      * sweep duration yet, and an absent watermark must mean "sweep nothing", never "sweep everything".
@@ -153,14 +175,14 @@ class QueueSweeperTest extends AerospikeTestBase {
         final QueueEntity entity = store(queue, 0L);
         final Magazine<String> magazine = magazine(queue);
         final Magazine<String> sideline = spy(magazine(Utils.getSidelineQueueName(queue)));
-        doReturn(false).when(sideline).load(any());
+        doReturn(false).when(sideline).load(any(), any());
 
         magazine.load("stale");
         final MagazineData<String> stale = magazine.fire();
 
         sweepTwice(queue, entity, magazine, sideline);
 
-        verify(sideline, atLeastOnce()).load("stale");
+        verify(sideline, atLeastOnce()).load(eq("stale"), any());
         assertTrue(exists(magazine, stale), "message must not be deleted when the sideline would not take it");
     }
 
@@ -174,7 +196,7 @@ class QueueSweeperTest extends AerospikeTestBase {
         final QueueEntity entity = store(queue, 0L);
         final Magazine<String> magazine = magazine(queue);
         final Magazine<String> refusing = spy(magazine(Utils.getSidelineQueueName(queue)));
-        doReturn(false).when(refusing).load(any());
+        doReturn(false).when(refusing).load(any(), any());
 
         magazine.load("stale-1");
         magazine.load("stale-2");

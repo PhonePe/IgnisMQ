@@ -16,6 +16,7 @@
 
 package com.phonepe.ignis.sweep;
 
+import com.phonepe.ignis.storage.EnvelopeAttributes;
 import com.phonepe.ignis.storage.MagazineStorageVisitor;
 import com.phonepe.ignis.common.MagazineRegistry;
 import com.phonepe.ignis.config.MagazineConfig;
@@ -289,7 +290,7 @@ public final class QueueSweeper {
                                 final List<MagazineData<String>> orphans) {
         int reHomed = 0;
         for (MagazineData<String> orphan : orphans) {
-            if (!transferred(sidelineMagazine, orphan)) {
+            if (!transferred(sidelineMagazine, orphan, magazine != sidelineMagazine)) {
                 // Leave the source record exactly where it is: below the fire pointer, inside a
                 // range the watermark will still cover next pass. Advancing past it would be the
                 // one way to lose it, since nowhere else holds a copy.
@@ -316,13 +317,17 @@ public final class QueueSweeper {
         }
     }
 
+    /** An orphan from the main magazine was abandoned mid-delivery, which counts as a failed attempt. */
     private static boolean transferred(final Magazine<String> sidelineMagazine,
-                                       final MagazineData<String> orphan) {
+                                       final MagazineData<String> orphan,
+                                       final boolean abandonedDelivery) {
         if (Objects.isNull(orphan.getData()) || orphan.getData().isEmpty()) {
             return true;
         }
         try {
-            return sidelineMagazine.load(orphan.getData());
+            return sidelineMagazine.load(orphan.getData(), abandonedDelivery
+                    ? EnvelopeAttributes.failed(orphan.getAttributes(), EnvelopeAttributes.ABANDONED)
+                    : orphan.getAttributes());
         } catch (Exception e) {
             log.error("Exception re-homing an abandoned message into magazine '{}'",
                     sidelineMagazine.getMagazineIdentifier(), e);

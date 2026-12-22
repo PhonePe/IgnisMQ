@@ -19,6 +19,7 @@ package com.phonepe.ignis;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.common.Message;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.ShardDepth;
@@ -38,6 +39,7 @@ import com.phonepe.ignis.scheduler.IgnisSchedulerCommands;
 import com.phonepe.ignis.scheduler.ScheduledTask;
 import com.phonepe.ignis.shovel.ShovelTask;
 import com.phonepe.ignis.storage.BaseStorage;
+import com.phonepe.ignis.storage.EnvelopeAttributes;
 import com.phonepe.ignis.storage.MagazineStorageVisitor;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.utils.Utils;
@@ -134,13 +136,20 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
 
     @Override
     public boolean publish(final M message) throws JsonProcessingException {
+        return publish(Message.of(message));
+    }
+
+    @Override
+    public boolean publish(final Message<M> published) throws JsonProcessingException {
+        final M message = published.getPayload();
         log.debug("Publishing '{}' message in queue '{}'", message, magazine.getMagazineIdentifier());
         // Timed by hand rather than through Timer.recordCallable, which would force the checked
         // JsonProcessingException through a wrapper and change what callers catch.
         final long startNanos = System.nanoTime();
         boolean failed = false;
         try {
-            final boolean loaded = magazine.load(mapper.writeValueAsString(message));
+            final boolean loaded = magazine.load(mapper.writeValueAsString(message),
+                    EnvelopeAttributes.forPublish(published.getId(), published.getHeaders()));
             pollBackoff.wake();
             return loaded;
         } catch (RuntimeException | JsonProcessingException e) {

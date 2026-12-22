@@ -89,7 +89,7 @@ class ConsumerMetricsTest {
     @DisplayName("a handler that rejects a message sidelines it as rejected")
     void rejectionIsTaggedAsRejected() {
         firesThen("msg");
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         task(handler(false)).run();
 
@@ -101,7 +101,7 @@ class ConsumerMetricsTest {
     @DisplayName("a handler that throws sidelines as exception, not as rejection")
     void anExceptionIsTaggedAsException() {
         firesThen("msg");
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         task(throwingHandler(new IllegalStateException("boom"))).run();
 
@@ -118,7 +118,7 @@ class ConsumerMetricsTest {
     @DisplayName("a handler that times out is counted as a timeout and sidelined as one")
     void aTimeoutIsCountedAndTagged() {
         firesThen("msg");
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         task(hangingHandler()).run();
 
@@ -138,7 +138,7 @@ class ConsumerMetricsTest {
     @DisplayName("a refused sideline is counted separately from a completed one")
     void aRefusedSidelineIsItsOwnReason() {
         firesThen("msg");
-        when(sidelineMagazine.load(any())).thenReturn(false);
+        when(sidelineMagazine.load(any(), any())).thenReturn(false);
 
         task(handler(false)).run();
 
@@ -151,7 +151,7 @@ class ConsumerMetricsTest {
     @DisplayName("a delivered message is counted by what finally happened to it")
     void messagesAreCountedByDisposition() {
         firesThen("msg");
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         task(handler(true)).run();
         assertEquals(1.0, messages(IgnisMetrics.ACKED));
@@ -252,7 +252,7 @@ class ConsumerMetricsTest {
         final Thread hog = occupy(full, release);
         try {
             firesThen("msg");
-            when(sidelineMagazine.load(any())).thenReturn(true);
+            when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
             new MagazineConsumerTask<>(magazine, sidelineMagazine, handler(true), new ObjectMapper(),
                     String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, full,
@@ -280,7 +280,7 @@ class ConsumerMetricsTest {
     @DisplayName("a payload that will not deserialise is sidelined as unreadable, not as an exception")
     void anUnreadablePayloadIsSidelinedUnderItsOwnReason() {
         firesUnreadableThen();
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         integerTask(integerHandler()).run();
 
@@ -299,7 +299,7 @@ class ConsumerMetricsTest {
     @DisplayName("a handler that throws a Jackson exception is still an exception, not unreadable")
     void aHandlerThrowingAJacksonExceptionIsStillCountedAsAnException() {
         firesThen("msg");
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         task(jacksonThrowingHandler()).run();
 
@@ -322,7 +322,7 @@ class ConsumerMetricsTest {
 
         assertEquals(1.0, messages(IgnisMetrics.IGNORED));
         assertEquals(0.0, sidelined(IgnisMetrics.REASON_UNREADABLE));
-        verify(sidelineMagazine, never()).load(any());
+        verify(sidelineMagazine, never()).load(any(), any());
     }
 
     private Thread occupy(final HandlerExecutor executor, final CountDownLatch release)

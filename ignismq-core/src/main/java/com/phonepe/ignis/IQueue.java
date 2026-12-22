@@ -17,6 +17,7 @@
 package com.phonepe.ignis;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.phonepe.ignis.common.Message;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.ShardDepth;
 
@@ -31,6 +32,9 @@ public sealed interface IQueue<M> permits MagazineQueue {
      * @return true if successfully published in the queue.
      */
     boolean publish(final M message) throws JsonProcessingException;
+
+    /** Publishes with an optional caller-supplied {@code id} and {@code headers}. */
+    boolean publish(final Message<M> message) throws JsonProcessingException;
 
     /**
      * @return remaining messages count that are yet to be consumed i.e publishedCount - consumedCount.

@@ -19,12 +19,14 @@ package com.phonepe.ignis.consumer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
+import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.metric.QueueMeters;
 import com.phonepe.ignis.scheduler.HandlerExecutor;
 import com.phonepe.ignis.scheduler.HandlerSaturatedException;
+import com.phonepe.ignis.storage.EnvelopeAttributes;
 import com.phonepe.ignis.storage.StorageFailures;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.magazine.Magazine;
@@ -46,6 +48,7 @@ import java.util.concurrent.TimeoutException;
 public final class MagazineConsumerTask<M> implements Runnable {
 
     private static final long POLL_INTERVAL_IN_MS = 200L;
+    private static final String LAST_ERROR_FORMAT = "%s: %s: %s";
     private final Magazine<String> magazine;
     private final Magazine<String> sidelineMagazine;
     private final MessageHandler<M> messageHandler;
@@ -243,7 +246,7 @@ public final class MagazineConsumerTask<M> implements Runnable {
     private void consume(final List<MagazineData<String>> batch) {
         meters.recordConsume(() -> {
             log.debug("Consuming messages {}", batch);
-            final List<M> messages = decodeAndDropUnreadable(batch);
+            final List<Envelope<M>> messages = decodeAndDropUnreadable(batch);
             if (messages.isEmpty()) {
                 // Nothing the handler could be given. What is left carries no payload at all, so
                 // there is nothing to preserve and it is simply retired.
@@ -255,7 +258,8 @@ public final class MagazineConsumerTask<M> implements Runnable {
                     magazine.deleteAll(batch);
                     meters.acked(batch.size());
                 } else {
-                    batch.forEach(data -> sidelineThenDelete(data, IgnisMetrics.REASON_REJECTED));
+                    batch.forEach(data -> sidelineThenDelete(data, IgnisMetrics.REASON_REJECTED,
+                            IgnisMetrics.REASON_REJECTED));
                 }
             } catch (Exception e) {
                 batch.forEach(data -> dispose(data, e, handlerFailureReason(e)));
@@ -276,8 +280,8 @@ public final class MagazineConsumerTask<M> implements Runnable {
      *
      * @return one message per record still in the batch that had a payload.
      */
-    private List<M> decodeAndDropUnreadable(final List<MagazineData<String>> batch) {
-        final List<M> messages = new ArrayList<>(batch.size());
+    private List<Envelope<M>> decodeAndDropUnreadable(final List<MagazineData<String>> batch) {
+        final List<Envelope<M>> messages = new ArrayList<>(batch.size());
         final Iterator<MagazineData<String>> records = batch.iterator();
         while (records.hasNext()) {
             final MagazineData<String> item = records.next();
@@ -286,7 +290,7 @@ public final class MagazineConsumerTask<M> implements Runnable {
                 continue;
             }
             try {
-                messages.add(reader.readValue(payload));
+                messages.add(EnvelopeAttributes.toEnvelope(item.getAttributes(), reader.readValue(payload)));
             } catch (JsonProcessingException e) {
                 records.remove();
                 dispose(item, e, IgnisMetrics.REASON_UNREADABLE);
@@ -312,7 +316,7 @@ public final class MagazineConsumerTask<M> implements Runnable {
             magazine.delete(magazineData);
             return;
         }
-        sidelineThenDelete(magazineData, reason);
+        sidelineThenDelete(magazineData, reason, lastError(reason, e));
     }
 
     /**
@@ -323,8 +327,9 @@ public final class MagazineConsumerTask<M> implements Runnable {
      * delivery-time watermark has moved past it, and it will retry the same transfer. Deleting it
      * here instead would remove the only remaining copy.
      */
-    private void sidelineThenDelete(final MagazineData<String> magazineData, final String reason) {
-        if (transferToSideline(magazineData.getData())) {
+    private void sidelineThenDelete(final MagazineData<String> magazineData, final String reason,
+                                    final String error) {
+        if (transferToSideline(magazineData, error)) {
             meters.sidelined(reason);
             magazine.delete(magazineData);
         } else {
@@ -338,13 +343,14 @@ public final class MagazineConsumerTask<M> implements Runnable {
      * @return true when the payload is safely in the sideline magazine, or when there is no payload
      * to preserve in the first place.
      */
-    private boolean transferToSideline(final String message) {
+    private boolean transferToSideline(final MagazineData<String> magazineData, final String error) {
+        final String message = magazineData.getData();
         if (Objects.isNull(message) || message.isEmpty()) {
             return true;
         }
         try {
             log.warn("Sidelining the messages '{}' to sideline magazine...", message);
-            return sidelineMagazine.load(message);
+            return sidelineMagazine.load(message, EnvelopeAttributes.failed(magazineData.getAttributes(), error));
         } catch (Exception e) {
             log.error("Exception sidelining message '{}'", message, e);
             return false;
@@ -376,7 +382,7 @@ public final class MagazineConsumerTask<M> implements Runnable {
         return root.getClass().getSimpleName() + ": " + root.getMessage();
     }
 
-    private Boolean handle(final List<M> messages) throws Exception {
+    private Boolean handle(final List<Envelope<M>> messages) throws Exception {
         // Only for a batching consumer. A single-message consumer hands over exactly one every
         // time, so the summary would be a constant 1 - and an operator reading it would fairly
         // conclude that batching was configured and permanently underfilling.
@@ -401,11 +407,11 @@ public final class MagazineConsumerTask<M> implements Runnable {
         }
     }
 
-    private Boolean callHandler(final List<M> messages) throws Exception {
+    private Boolean callHandler(final List<Envelope<M>> messages) throws Exception {
         try {
             return handlerExecutor.call(() -> singleMessageMode(messages)
-                    ? messageHandler.handle(messages.get(0))
-                    : messageHandler.handle(messages), handlerTimeoutMillis);
+                    ? messageHandler.handleEnvelope(messages.get(0))
+                    : messageHandler.handleEnvelopes(messages), handlerTimeoutMillis);
         } catch (TimeoutException e) {
             meters.handlerTimedOut();
             throw new HandlerTimeoutException(magazine.getMagazineIdentifier(), messages.size(),
@@ -413,8 +419,12 @@ public final class MagazineConsumerTask<M> implements Runnable {
         }
     }
 
-    private boolean singleMessageMode(final List<M> messages) {
+    private boolean singleMessageMode(final List<Envelope<M>> messages) {
         return Objects.isNull(batchingConfig) && messages.size() == 1;
+    }
+
+    private static String lastError(final String reason, final Exception e) {
+        return String.format(LAST_ERROR_FORMAT, reason, e.getClass().getName(), e.getMessage());
     }
 
     /**

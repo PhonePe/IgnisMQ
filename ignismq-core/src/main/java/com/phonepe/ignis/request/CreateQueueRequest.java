@@ -113,6 +113,8 @@ public class CreateQueueRequest {
             return Objects.isNull(queueExpiry);
         }
         return Objects.nonNull(queueExpiry)
+                && !messageExpiry.isNever()
+                && !queueExpiry.isNever()
                 && queueExpiry.isValid()
                 && queueExpiry.toSeconds() >= messageExpiry.toSeconds();
     }

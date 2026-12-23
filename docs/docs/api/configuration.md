@@ -30,8 +30,8 @@ Defines all properties of a queue at creation time.
 |----------------------|------------------|----------------------|------------------------------|------------------------------------------------------------------------------------------------------|
 | `name`               | `String`         | *(required)*         | `@NotBlank`                  | Unique queue name.                                                                                   |
 | `shards`             | `Integer`        | `8`                  | `@Min(1)` `@Max(512)`       | Shards the queue is partitioned into. Fixed once the queue exists.                                   |
-| `messageExpiry`      | `TimeToLive`     | 2 days               | Must convert to &le; 31,536,000 s | How long an individual message is retained before expiring.                                           |
 | `queueType`          | `QueueType`      | `EPHEMERAL`          | Fixed at creation            | `EPHEMERAL`: expires after `queueExpiry`. `PERSISTENT`: lives until deleted; must not set `queueExpiry`. |
+| `messageExpiry`      | `TimeToLive`     | 2 days               | &le; 1 year, or `TimeToLive.never()` (persistent only) | How long an unconsumed message is retained. A sidelined message gets a fresh expiry. |
 | `queueExpiry`        | `TimeToLive`     | 2 days (ephemeral); none (persistent) | Ephemeral: &ge; `messageExpiry`. Persistent: must be unset | How long an ephemeral queue lives.               |
 | `concurrency`        | `int`            | *(required)*         | `@Min(1)` `@Max(100)`       | Consumers for this queue, in **this** process. A target share of `workerThreads`, not dedicated threads. |
 | `messageHandlerType` | `String`         | *(required)*         | `@NotNull`                   | Identifier used to look up the registered `MessageHandler` for this queue.                           |
@@ -106,9 +106,9 @@ IgnisMQSettings.builder()
 
 ### Validation Rules
 
-- **Ephemeral:** `queueExpiry` &ge; `messageExpiry` — the queue must live at least as long as its messages.
-- **Persistent:** `queueExpiry` must not be set.
-- Both `messageExpiry` and `queueExpiry` must convert to &le; **31,536,000 seconds** (1 year) via `toSeconds()`.
+- **Ephemeral:** `queueExpiry` &ge; `messageExpiry`; both finite.
+- **Persistent:** `queueExpiry` must not be set; `messageExpiry` may be `TimeToLive.never()`.
+- Finite durations must convert to &le; **31,536,000 seconds** (1 year) via `toSeconds()`.
 
 ---
 
@@ -141,9 +141,10 @@ Represents a duration used for message and queue expiry.
 | Field      | Type       | Constraints | Description                                      |
 |------------|------------|-------------|--------------------------------------------------|
 | `timeUnit` | `TimeUnit` | —           | One of `MINUTE`, `HOUR`, or `DAY`.               |
-| `duration` | `int`      | `@Min(1)`   | Number of time units.                            |
+| `duration` | `int`      | &ge; 1, or `-1` | Number of time units; `-1` (`TimeToLive.never()`) means never expire. |
 
-The maximum allowed value after conversion is **31,536,000 seconds** (1 year).
+The maximum allowed value after conversion is **31,536,000 seconds** (1 year). `never()` is only
+accepted as a **persistent** queue's `messageExpiry`.
 
 **Examples:**
 
@@ -156,6 +157,9 @@ new TimeToLive(TimeUnit.HOUR, 6);
 
 // 30 minutes
 new TimeToLive(TimeUnit.MINUTE, 30);
+
+// never expire (persistent queues only)
+TimeToLive.never();
 ```
 
 ---

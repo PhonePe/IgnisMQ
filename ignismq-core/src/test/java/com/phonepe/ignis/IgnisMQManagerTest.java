@@ -248,6 +248,21 @@ class IgnisMQManagerTest extends AerospikeTestBase {
     }
 
     @Test
+    void persistentQueueWithNeverExpiringMessagesStoresThemWithoutTtl() throws Exception {
+        ignisMQManager.createQueue(CreateQueueRequest.builder()
+                .name("FOREVER_Q").concurrency(0).messageHandlerType(MESSAGE_HANDLER_TYPE)
+                .queueType(QueueType.PERSISTENT).messageExpiry(TimeToLive.never()).build());
+
+        Assertions.assertTrue(ignisMQManager.<String>getQueue("FOREVER_Q").publish("kept"));
+        Assertions.assertEquals(Constants.NEVER_EXPIRE,
+                ignisMQManager.getStoredQueue("FOREVER_Q").orElseThrow().getMessageExpiry());
+        final List<Integer> ttls = new ArrayList<>();
+        aerospikeClient.scanAll(null, AEROSPIKE_NAMESPACE, String.format("%s_%s_%s", FARM_ID, CLIENT_ID,
+                Constants.AEROSPIKE_DATA_SET), (key, record) -> ttls.add(record.getTimeToLive()));
+        Assertions.assertEquals(List.of(-1), ttls);
+    }
+
+    @Test
     void persistentQueueWithQueueExpiryIsRejected() {
         assertIgnisError(ErrorCode.INVALID_REQUEST, () -> ignisMQManager.createQueue(CreateQueueRequest.builder()
                 .name("PERSISTENT_Q").concurrency(1).messageHandlerType(MESSAGE_HANDLER_TYPE)

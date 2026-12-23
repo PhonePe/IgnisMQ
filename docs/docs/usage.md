@@ -724,16 +724,16 @@ IgnisMQ uses time-to-live (TTL) values to manage the lifecycle of messages and q
 
 ### Queue types
 
-| `queueType` | Lives | `queueExpiry` |
-|---|---|---|
-| `EPHEMERAL` (default) | Until `queueExpiry` | Required (default 2 days), &ge; `messageExpiry` |
-| `PERSISTENT` | Until deleted | Must not be set |
+| `queueType` | Lives | `queueExpiry` | `messageExpiry` |
+|---|---|---|---|
+| `EPHEMERAL` (default) | Until `queueExpiry` | Required (default 2 days), &ge; `messageExpiry` | Finite |
+| `PERSISTENT` | Until deleted | Must not be set | Finite, or `TimeToLive.never()` |
 
 ```java
 manager.createQueue(CreateQueueRequest.builder()
         .name("payment-events")
         .queueType(QueueType.PERSISTENT)
-        .messageExpiry(new TimeToLive(TimeUnit.DAY, 7))
+        .messageExpiry(new TimeToLive(TimeUnit.DAY, 7))   // or TimeToLive.never()
         .concurrency(4)
         .messageHandlerType("payment-handler")
         .build());

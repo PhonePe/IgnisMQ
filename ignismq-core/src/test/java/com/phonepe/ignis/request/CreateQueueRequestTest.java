@@ -177,6 +177,14 @@ class CreateQueueRequestTest {
     }
 
     @Test
+    void neverExpiringMessagesAreAllowedOnlyOnPersistentQueues() {
+        assertTrue(CreateQueueRequest.builder().name("Q").concurrency(1).messageHandlerType("h")
+                .queueType(QueueType.PERSISTENT).messageExpiry(TimeToLive.never()).build().isValid());
+        assertFalse(CreateQueueRequest.builder().name("Q").concurrency(1).messageHandlerType("h")
+                .messageExpiry(TimeToLive.never()).build().isValid());
+    }
+
+    @Test
     void persistentQueueWithAQueueExpiryIsInvalid() {
         CreateQueueRequest request = CreateQueueRequest.builder()
                 .name("QUEUE_1").concurrency(5).messageHandlerType("handler")

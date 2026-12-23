@@ -273,7 +273,7 @@ What a handler receives through `handleEnvelope` / `handleEnvelopes`. Every fiel
 |-------|------|-------------|
 | `id` | `String` | Message id; use it as the idempotency key. `null` for messages published before 2.2. |
 | `publishedAt` | `Long` | Epoch ms of publish. `null` for messages published before 2.2. |
-| `attempt` | `int` | Failed deliveries so far (sidelined, or abandoned by a crashed consumer). |
+| `attempt` | `int` | Failed deliveries so far (sidelined, or abandoned by a crashed consumer). A shutdown interruption does not count. |
 | `headers` | `Map<String, String>` | As published. |
 | `sidelinedAt` | `Long` | Epoch ms of the last move to the sideline, else `null`. |
 | `lastError` | `String` | Why it was last sidelined: `rejected` (handler returned false), `ABANDONED`, or `<reason>: <exception class>: <message>` (≤ 256 chars). |
@@ -297,7 +297,7 @@ Request object for creating a new queue via `IgnisMQManager.createQueue()`.
 | `name` | `String` | — | `@NotBlank` | Unique queue name. |
 | `shards` | `Integer` | `8` | `@Min(1) @Max(512)` | Shards for the underlying Magazine. Fixed once the queue exists. |
 | `queueType` | `QueueType` | `EPHEMERAL` | Fixed at creation | `EPHEMERAL` expires after `queueExpiry`; `PERSISTENT` lives until deleted. |
-| `messageExpiry` | `TimeToLive` | 2 days | Must be valid | TTL for individual messages. |
+| `messageExpiry` | `TimeToLive` | 2 days | Must be valid; `never()` only for persistent | TTL for individual messages. |
 | `queueExpiry` | `TimeToLive` | 2 days (ephemeral) | Ephemeral only; must be unset for persistent | TTL for the queue itself. |
 | `concurrency` | `int` | — | `@Min(1) @Max(100)` | Number of consumer **tasks** scheduled on the shared worker pool. A target share of `workerThreads`, not dedicated threads. |
 | `messageHandlerType` | `String` | — | `@NotNull` | Key into the handler map registered via `initialiseMessageHandlers`. **Its JSON property is `messageHandler`, not `messageHandlerType`** — the builder and the wire name differ. |
@@ -307,7 +307,7 @@ Request object for creating a new queue via `IgnisMQManager.createQueue()`.
 | `batchingConfig` | `BatchingConfig` | `null` | `@Valid`, optional | If `null`, single-message mode is used. If set, enables batch consumption. |
 
 > [!IMPORTANT]
-> Ephemeral queues require `queueExpiry >= messageExpiry`. Persistent queues must not set `queueExpiry`. Durations must be within the allowed maximum (1 year).
+> Ephemeral queues require `queueExpiry >= messageExpiry`, both finite. Persistent queues must not set `queueExpiry` and may use `TimeToLive.never()` for `messageExpiry`. Finite durations must be within the allowed maximum (1 year).
 
 ---
 

@@ -823,7 +823,7 @@
         ['handler', queue.messageHandlerType],
         ['handler timeout', duration(queue.handlerTimeoutMillis)],
         ['sweep window', duration(queue.sweepDurationMillis)],
-        ['message expiry', duration(queue.messageExpirySeconds * 1000)],
+        ['message expiry', queue.messageExpirySeconds < 0 ? 'never' : duration(queue.messageExpirySeconds * 1000)],
         ['queue type', (queue.queueType || 'EPHEMERAL').toLowerCase()],
         ['queue expiry', queue.queueType === 'PERSISTENT' ? 'never' : duration(queue.queueExpirySeconds * 1000)],
         ['batching', queue.maxBatchSize === null ? 'off'

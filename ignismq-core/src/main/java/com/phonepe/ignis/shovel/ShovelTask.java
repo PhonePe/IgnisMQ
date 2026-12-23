@@ -60,7 +60,7 @@ public final class ShovelTask implements Runnable {
         String outcome = IgnisMetrics.SUCCESS;
         try {
             log.debug("Created shovel task for queue '{}'", magazine.getMagazineIdentifier());
-            Stream.generate(this::fireFromMagazine)
+            Stream.generate(() -> stopping() ? null : fireFromMagazine())
                     .takeWhile(Objects::nonNull)
                     .forEach(magazineData -> {
                         if (transferred(magazineData.getData(), magazineData.getAttributes())) {
@@ -85,6 +85,10 @@ public final class ShovelTask implements Runnable {
         } finally {
             meters.recordShovel(System.nanoTime() - startNanos, outcome);
         }
+    }
+
+    private boolean stopping() {
+        return Objects.nonNull(scheduler) && scheduler.isStopped();
     }
 
     private MagazineData<String> fireFromMagazine() {

@@ -34,7 +34,9 @@ Central manager for all queue lifecycle operations.
     `IgnisMQManager` no longer implements Dropwizard's `Managed` either — core has no Dropwizard
     dependency at any scope. `ignismq-dw-bundle` adapts the lifecycle instead.
 
-`stop()` shuts down the control, worker and handler pools, cancels the queue-refresh watcher, and
+`stop()` first **drains**: consumers and shovels stop claiming, and in-flight messages may finish
+for up to `drainTimeoutMs` (default 10 s). Anything still running is then interrupted and put back
+on the main queue unchanged. It then shuts down the control, worker and handler pools, cancels the queue-refresh watcher, and
 — **only when the manager created the storage client itself** — closes that client. If you passed your own `StorageClient` to the constructor, you retain
 ownership of it and are responsible for closing it. `stop()` is safe to call more than once, and
 safe to call when `start()` never ran.

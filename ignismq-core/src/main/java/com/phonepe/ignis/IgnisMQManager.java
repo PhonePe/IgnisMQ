@@ -57,6 +57,7 @@ import org.apache.curator.framework.CuratorFramework;
 import javax.validation.Valid;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 /**
@@ -69,6 +70,7 @@ public final class IgnisMQManager {
     private final BaseStorage storage;
     private final ObjectMapper mapper;
     private final ConsumerConfig consumerConfig;
+    private final long drainTimeoutMs;
     private final MagazineConfig magazineConfig;
 
     private final IgnisMetrics metrics;
@@ -117,6 +119,10 @@ public final class IgnisMQManager {
         this.storage = storage;
         this.mapper = mapper;
         this.consumerConfig = effective.getConsumer();
+        if (effective.getDrainTimeoutMs() < 0) {
+            throw new IllegalArgumentException("drainTimeoutMs must be >= 0");
+        }
+        this.drainTimeoutMs = effective.getDrainTimeoutMs();
         this.magazineConfig = effective.getMagazine();
 
         // Metrics first: the storage-meter filter must exist before any queue or storage is built.
@@ -301,13 +307,17 @@ public final class IgnisMQManager {
     }
 
     /**
-     * Releases everything this manager owns: every scheduled task - consumers, shovels, the queue
-     * watcher - and, when the manager created the storage client itself, the client's connection
-     * pool. Safe to call more than once. A caller that supplied its own {@link StorageClient} keeps
-     * ownership of it.
+     * Drains consumers and shovels for up to {@code drainTimeoutMs}, then releases everything this
+     * manager owns: every scheduled task - consumers, shovels, the queue watcher - and, when the
+     * manager created the storage client itself, the client's connection pool. Safe to call more
+     * than once. A caller that supplied its own {@link StorageClient} keeps ownership of it.
      */
     public void stop() {
-        schedulers.stop();
+        final long startNanos = System.nanoTime();
+        final boolean drained = schedulers.drainAndStop(drainTimeoutMs);
+        metrics.timer(IgnisMetrics.DRAIN, Tags.of(IgnisMetrics.TAG_OUTCOME,
+                drained ? IgnisMetrics.CLEAN : IgnisMetrics.REASON_TIMEOUT))
+                .record(System.nanoTime() - startNanos, TimeUnit.NANOSECONDS);
         if (ownsStorageClient && Objects.nonNull(storageClient)) {
             try {
                 storageClient.stop();

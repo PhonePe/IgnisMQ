@@ -256,7 +256,7 @@ class ConsumerMetricsTest {
 
             new MagazineConsumerTask<>(magazine, sidelineMagazine, handler(true), new ObjectMapper(),
                     String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, full,
-                    HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build())).run();
+                    HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
 
             assertEquals(1.0, sidelined("saturated"));
             assertEquals(0.0, sidelined("rejected"));
@@ -386,7 +386,7 @@ class ConsumerMetricsTest {
     private MagazineConsumerTask<Integer> integerTask(final MessageHandler<Integer> handler) {
         return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
                 Integer.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()));
+                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()), () -> false);
     }
 
     private static MessageHandler<Integer> integerHandler() {
@@ -472,7 +472,7 @@ class ConsumerMetricsTest {
         return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
                 String.class, BatchingConfig.builder().maxBatchSize(maxBatchSize)
                 .maxWaitTimeInSecs(1).build(), Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()));
+                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()), () -> false);
     }
 
     /**
@@ -501,7 +501,7 @@ class ConsumerMetricsTest {
     private MagazineConsumerTask<String> task(final MessageHandler<String> handler) {
         return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
                 String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()));
+                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()), () -> false);
     }
 
     private static MessageHandler<String> handler(final boolean outcome) {

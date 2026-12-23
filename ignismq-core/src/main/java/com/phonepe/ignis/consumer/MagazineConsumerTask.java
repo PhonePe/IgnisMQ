@@ -40,6 +40,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 
 /**
  * @author shantanu.tiwari
@@ -59,6 +60,7 @@ public final class MagazineConsumerTask<M> implements Runnable {
     private final long handlerTimeoutMillis;
     private final QueueMeters meters;
     private final PollBackoff backoff;
+    private final BooleanSupplier stopping;
     // Per run: messages fired, and whether the last poll was answered "nothing to fire".
     private int fired;
     private boolean drained;
@@ -73,7 +75,9 @@ public final class MagazineConsumerTask<M> implements Runnable {
                                 final HandlerExecutor handlerExecutor,
                                 final long handlerTimeoutMillis,
                                 final QueueMeters meters,
-                                final PollBackoff backoff) {
+                                final PollBackoff backoff,
+                                final BooleanSupplier stopping) {
+        this.stopping = Objects.requireNonNull(stopping, "stopping");
         this.backoff = Objects.requireNonNull(backoff, "backoff");
         this.handlerExecutor = Objects.requireNonNull(handlerExecutor, "handlerExecutor");
         this.meters = Objects.requireNonNull(meters, "meters");
@@ -128,7 +132,7 @@ public final class MagazineConsumerTask<M> implements Runnable {
         // One list for the whole run, refilled per message. consume() never hands it to user code -
         // the handler is given the decoded messages, which are freshly allocated each time.
         final List<MagazineData<String>> batch = new ArrayList<>(1);
-        while (!Thread.currentThread().isInterrupted()) {
+        while (!Thread.currentThread().isInterrupted() && !stopping.getAsBoolean()) {
             final MagazineData<String> magazineData = fireFromMagazine();
             if (Objects.isNull(magazineData)) {
                 return;
@@ -158,7 +162,7 @@ public final class MagazineConsumerTask<M> implements Runnable {
         List<MagazineData<String>> batch = new ArrayList<>(maxBatchSize);
 
         boolean filling = true;
-        while (filling && !Thread.currentThread().isInterrupted()) {
+        while (filling && !Thread.currentThread().isInterrupted() && !stopping.getAsBoolean()) {
             final MagazineData<String> magazineData = fireFromMagazine();
             if (Objects.nonNull(magazineData)) {
                 batch.add(magazineData);
@@ -174,7 +178,12 @@ public final class MagazineConsumerTask<M> implements Runnable {
                     filling = !budgetExhausted(runDeadline);
                 }
             } else {
-                filling = linger(batch.isEmpty(), lingerDeadline);
+                try {
+                    filling = linger(batch.isEmpty(), lingerDeadline);
+                } catch (InterruptedException e) {
+                    batch.forEach(this::requeue);
+                    throw e;
+                }
             }
         }
 
@@ -195,7 +204,7 @@ public final class MagazineConsumerTask<M> implements Runnable {
      */
     private boolean linger(final boolean batchEmpty, final long lingerDeadline) throws InterruptedException {
         final long remaining = lingerDeadline - System.currentTimeMillis();
-        if (batchEmpty || remaining <= 0) {
+        if (batchEmpty || remaining <= 0 || stopping.getAsBoolean()) {
             return false;
         }
         // Never sleep past the deadline. A fixed five-second sleep could overshoot the caller's
@@ -262,7 +271,12 @@ public final class MagazineConsumerTask<M> implements Runnable {
                             IgnisMetrics.REASON_REJECTED));
                 }
             } catch (Exception e) {
-                batch.forEach(data -> dispose(data, e, handlerFailureReason(e)));
+                if (interruptedByShutdown(e)) {
+                    batch.forEach(this::requeue);
+                    Thread.currentThread().interrupt();
+                } else {
+                    batch.forEach(data -> dispose(data, e, handlerFailureReason(e)));
+                }
             }
         });
     }
@@ -421,6 +435,35 @@ public final class MagazineConsumerTask<M> implements Runnable {
 
     private boolean singleMessageMode(final List<Envelope<M>> messages) {
         return Objects.isNull(batchingConfig) && messages.size() == 1;
+    }
+
+    /** Not the message's fault, so not an attempt: it goes back to the main queue unchanged. */
+    private void requeue(final MagazineData<String> magazineData) {
+        try {
+            if (magazine.reload(magazineData.getData(), magazineData.getAttributes())) {
+                magazine.delete(magazineData);
+                meters.requeued();
+                return;
+            }
+        } catch (Exception e) {
+            log.error("Could not requeue message on shutdown for queue {}", magazine.getMagazineIdentifier(), e);
+        }
+        log.error("Leaving message for the sweeper; requeue on shutdown failed for queue {}",
+                magazine.getMagazineIdentifier());
+    }
+
+    private boolean interruptedByShutdown(final Exception e) {
+        if (!stopping.getAsBoolean()) {
+            return false;
+        }
+        Throwable cause = e;
+        for (int depth = 0; depth < Constants.MAX_CAUSE_DEPTH && Objects.nonNull(cause); depth++) {
+            if (cause instanceof InterruptedException) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        return Thread.currentThread().isInterrupted();
     }
 
     private static String lastError(final String reason, final Exception e) {

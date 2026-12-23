@@ -54,6 +54,7 @@ Process-wide tunables, passed as the manager's last constructor argument. `null`
 | `consumer` | `ConsumerConfig` | see below | Consumer pause after a transient storage failure, and idle backoff. |
 | `magazine` | `MagazineConfig` | see below | Magazine storage tuning for every queue. |
 | `queueDepthMetrics` | `QueueDepthMetricsConfig` | see below | Leader-computed, shared queue depth. Always on. |
+| `drainTimeoutMs` | `long` | `10000` | On `stop()`, how long consumers may finish messages they already claimed (&ge; 0). Anything still running is interrupted and put back on the main queue unchanged (not counted as an attempt). Keep it below your pod / Dropwizard shutdown grace period. |
 
 ### RegistryConfig
 

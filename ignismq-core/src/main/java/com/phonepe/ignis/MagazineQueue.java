@@ -201,7 +201,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
                 .forEach(i -> consumers.add(scheduler.scheduleRepeating(
                         new MagazineConsumerTask<>(magazine, sidelineMagazine, messageHandler,
                                 mapper, clazz, batchingConfig, Constants.CONSUMER_RUN_BUDGET_IN_MS,
-                                handlerExecutor, handlerTimeoutMillis, meters, pollBackoff),
+                                handlerExecutor, handlerTimeoutMillis, meters, pollBackoff, scheduler::isStopped),
                         Constants.INITIAL_DELAY_IN_MS,
                         Constants.DELAY_PERIOD_IN_MS)));
         log.info("Created {} new consumers of queue '{}', Total consumers = {}",

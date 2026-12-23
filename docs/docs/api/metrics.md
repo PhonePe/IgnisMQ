@@ -18,7 +18,7 @@ meter. Tag values come from closed sets, so cardinality is `queue count x a cons
 | Tag | Values |
 |---|---|
 | `queue` | Queue name |
-| `outcome` | `success`, `failure`, `acked`, `sidelined`, `ignored`, `requeued`, `clean`, `timeout`, `saturated`, `retried`, `fatal` — depends on the meter |
+| `outcome` | `success`, `failure`, `acked`, `sidelined`, `ignored`, `requeued`, `dead`, `clean`, `timeout`, `saturated`, `retried`, `fatal` — depends on the meter |
 | `reason` | `rejected`, `exception`, `unreadable`, `timeout`, `saturated`, `sideline_refused` |
 | `result` | `message`, `empty` |
 | `magazine` | `main`, `sideline` |
@@ -49,7 +49,7 @@ IgnisMQ also passes its `MeterRegistry` to Magazine, so `magazine.*` meters appe
 |---|---|---|---|
 | `ignismq.publish` | Timer | `queue`, `outcome` | One `publish()` call: serialisation plus the storage write |
 | `ignismq.consume` | Timer | `queue` | **Processing one batch after it has been claimed.** See the scope note below |
-| `ignismq.messages` | Counter | `queue`, `outcome` | Terminal disposition per message: `acked`, `sidelined`, `ignored`, or `requeued` (interrupted by a drain timeout on `stop()` and put back on the main queue) |
+| `ignismq.messages` | Counter | `queue`, `outcome` | Terminal disposition per message: `acked`, `sidelined`, `ignored`, `requeued` (interrupted by a drain timeout on `stop()` and put back on the main queue), or `dead` (reached `maxAttempts`; **alert on this**) |
 | `ignismq.poll` | Counter | `queue`, `result` | Whether a poll returned work. A high `empty` rate means consumers are over-provisioned for the traffic. `busy` (registered on first use) is a poll that hit a transient storage failure (KEY_BUSY, timeout, retries exhausted) and paused the queue's polls for 1-3 s. Idle backoff (`consumer.idleMaxPauseMs`) lowers the `empty` rate on idle queues: skipped ticks are not polls |
 | `ignismq.sideline` | Counter | `queue`, `reason` | Why a message was sidelined, including `sideline_refused` |
 | `ignismq.consumer.budget.exhausted` | Counter | `queue` | A consumer handed its thread back with work still waiting |

@@ -360,7 +360,7 @@ public final class IgnisMQManager {
             return null;
         }
         return new MagazineRegistry.QueueMagazines(magazineQueue.mainMagazine(),
-                magazineQueue.sidelineMagazine());
+                magazineQueue.sidelineMagazine(), magazineQueue.deadMagazine());
     }
 
     private void doCreateQueue(final CreateQueueRequest queueRequest) throws Exception {
@@ -380,7 +380,7 @@ public final class IgnisMQManager {
                 queueRequest.getName(), queueRequest.getShards(), messageExpiry,
                 queueType.metaDataTtl(queueExpiry),
                 queueRequest.getConcurrency(), queueRequest.getMessageHandlerType(), queueRequest.getShovelConfig(),
-                queueRequest.getBatchingConfig(), sweepDuration, handlerTimeout
+                queueRequest.getBatchingConfig(), sweepDuration, handlerTimeout, queueRequest.getMaxAttempts()
         );
 
         //Storing the queue details
@@ -391,6 +391,7 @@ public final class IgnisMQManager {
                         .queueExpiry(queueExpiry)
                         .messageExpiry(messageExpiry)
                         .queueType(queueType)
+                        .maxAttempts(queueRequest.getMaxAttempts())
                         .concurrency(queueRequest.getConcurrency())
                         .shovelConcurrency(Objects.nonNull(queueRequest.getShovelConfig())
                                 ? queueRequest.getShovelConfig().getConcurrency() : -1)
@@ -454,7 +455,8 @@ public final class IgnisMQManager {
                 // back as 0.
                 entity.getHandlerTimeout() > 0
                         ? entity.getHandlerTimeout()
-                        : Constants.DEFAULT_HANDLER_TIMEOUT_IN_MINS * 60 * 1000L);
+                        : Constants.DEFAULT_HANDLER_TIMEOUT_IN_MINS * 60 * 1000L,
+                entity.getMaxAttempts());
     }
 
     private static IgnisMetrics buildMetrics(final MeterRegistry meterRegistry, final IgnisMQSettings settings) {
@@ -490,7 +492,8 @@ public final class IgnisMQManager {
                                          final ShovelConfig shovelConfig,
                                          final BatchingConfig batchingConfig,
                                          final long sweepDurationInMillis,
-                                         final long handlerTimeoutInMillis) {
+                                         final long handlerTimeoutInMillis,
+                                         final int maxAttempts) {
         if (!messageHandlers.containsKey(messageHandlerType)) {
             throw IgnisMQException.builder()
                     .errorCode(ErrorCode.INVALID_MESSAGE_HANDLER)
@@ -503,7 +506,7 @@ public final class IgnisMQManager {
                 storageClient, storage, concurrency, messageHandlers.get(messageHandlerType).getValue(),
                 shovelConfig, mapper, messageHandlers.get(messageHandlerType).getKey(),
                 batchingConfig, sweepDurationInMillis, handlerTimeoutInMillis, schedulers.getWorker(),
-                schedulers.getHandler(), meterRegistry, metrics, consumerConfig, magazineConfig
+                schedulers.getHandler(), meterRegistry, metrics, consumerConfig, magazineConfig, maxAttempts
         );
     }
 

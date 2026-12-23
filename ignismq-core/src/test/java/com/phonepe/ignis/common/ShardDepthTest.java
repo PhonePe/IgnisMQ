@@ -44,7 +44,7 @@ class ShardDepthTest {
     }
 
     /**
-     * The same floor {@code getUnconsumedCount} applies. A fire pointer ahead of its load pointer is
+     * The same floor {@code getPendingMessageCount} applies. A fire pointer ahead of its load pointer is
      * a transient of the two reads, not a negative backlog.
      */
     @Test

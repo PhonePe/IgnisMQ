@@ -18,7 +18,9 @@ package com.phonepe.ignis;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.common.Message;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.common.QueueMetaData;
@@ -40,12 +42,15 @@ import com.phonepe.ignis.scheduler.ScheduledTask;
 import com.phonepe.ignis.shovel.ShovelTask;
 import com.phonepe.ignis.storage.BaseStorage;
 import com.phonepe.ignis.storage.EnvelopeAttributes;
+import com.phonepe.ignis.storage.FailedMessageRouter;
 import com.phonepe.ignis.storage.MagazineStorageVisitor;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.utils.Utils;
 import com.phonepe.magazine.Magazine;
 import com.phonepe.magazine.core.BaseMagazineStorage;
+import com.phonepe.magazine.entity.MagazineData;
 import com.phonepe.magazine.entity.MetaData;
+import com.phonepe.magazine.exception.MagazineException;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -53,9 +58,17 @@ import lombok.extern.slf4j.Slf4j;
 import lombok.val;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.IntStream;
+
+import static com.phonepe.magazine.exception.ErrorCode.NOTHING_TO_FIRE;
 
 /**
  * @author shantanu.tiwari
@@ -64,6 +77,9 @@ import java.util.stream.IntStream;
 public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
     private final Magazine<String> magazine;
     private final Magazine<String> sidelineMagazine;
+    /** Null when attempts are unlimited. */
+    private final Magazine<String> deadMagazine;
+    private final FailedMessageRouter failedMessageRouter;
     private final MessageHandler<M> messageHandler;
     private final List<ScheduledTask> consumers = new ArrayList<>();
     private final List<ScheduledTask> sidelineConsumers = new ArrayList<>();
@@ -101,7 +117,8 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
             final MeterRegistry meterRegistry,
             final IgnisMetrics metrics,
             final ConsumerConfig consumerConfig,
-            final MagazineConfig magazineConfig) {
+            final MagazineConfig magazineConfig,
+            final int maxAttempts) {
         this.meters = new QueueMeters(metrics, queueName);
         this.pollBackoff = new PollBackoff(consumerConfig);
         this.messageHandler = messageHandler;
@@ -126,6 +143,13 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
                 .baseMagazineStorage(magazineStorage)
                 .magazineIdentifier(Utils.getSidelineQueueName(queueName))
                 .build();
+        this.deadMagazine = maxAttempts > 0
+                ? Magazine.<String>builder()
+                        .baseMagazineStorage(magazineStorage)
+                        .magazineIdentifier(Utils.getDeadQueueName(queueName))
+                        .build()
+                : null;
+        this.failedMessageRouter = new FailedMessageRouter(sidelineMagazine, deadMagazine, maxAttempts);
         meters.gaugeConsumers(this, queue -> queue.consumers.size());
         createConsumers(concurrency);
         this.shovelConfig = shovelConfig;
@@ -161,12 +185,8 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
     }
 
     @Override
-    public long getUnconsumedCount() {
-        val allShardsMetaData = magazine.getMetaData().values();
-        long unConsumedCount =
-                Utils.getMagazineCount(allShardsMetaData, MetaData::getLoadPointer) -
-                        Utils.getMagazineCount(allShardsMetaData, MetaData::getFirePointer);
-        return unConsumedCount >= 0 ? unConsumedCount : 0L;
+    public long getPendingMessageCount() {
+        return pending(magazine);
     }
 
     @Override
@@ -190,6 +210,41 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
     }
 
     @Override
+    public long getSidelinedMessageCount() {
+        return pending(sidelineMagazine);
+    }
+
+    @Override
+    public void shovelSidelinedMessages(final int concurrency) {
+        createShovel(concurrency, true, 0);
+    }
+
+    @Override
+    public long getDeadMessageCount() {
+        return Objects.isNull(deadMagazine) ? 0L : pending(deadMagazine);
+    }
+
+    @Override
+    public List<Envelope<M>> peekDeadMessages(final int limit) {
+        return Objects.isNull(deadMagazine) ? List.of() : peek(deadMagazine, limit);
+    }
+
+    @Override
+    public int replayDeadMessages(final int count) {
+        final int replayed = Objects.isNull(deadMagazine) ? 0 : drain(deadMagazine, count,
+                data -> magazine.load(data.getData(), EnvelopeAttributes.forReplay(data.getAttributes())));
+        if (replayed > 0) {
+            pollBackoff.wake();
+        }
+        return replayed;
+    }
+
+    @Override
+    public int purgeDeadMessages() {
+        return Objects.isNull(deadMagazine) ? 0 : drain(deadMagazine, Integer.MAX_VALUE, data -> true);
+    }
+
+    @Override
     public void createConsumers(final int count) {
         if (consumers.size() + count > Constants.MAX_CONSUMERS_ALLOWED) {
             throw IgnisMQException.builder()
@@ -199,7 +254,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
 
         IntStream.range(0, count).boxed()
                 .forEach(i -> consumers.add(scheduler.scheduleRepeating(
-                        new MagazineConsumerTask<>(magazine, sidelineMagazine, messageHandler,
+                        new MagazineConsumerTask<>(magazine, failedMessageRouter, messageHandler,
                                 mapper, clazz, batchingConfig, Constants.CONSUMER_RUN_BUDGET_IN_MS,
                                 handlerExecutor, handlerTimeoutMillis, meters, pollBackoff, scheduler::isStopped),
                         Constants.INITIAL_DELAY_IN_MS,
@@ -223,11 +278,6 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
                 .forEach(i -> scheduler.cancelRepeating(consumers.remove(consumers.size() - 1)));
         log.info("Stopped {} consumers of queue '{}', Total consumers = {}",
                 consumerToStopCount, magazine.getMagazineIdentifier(), consumers.size());
-    }
-
-    @Override
-    public void shovel(final int concurrency) {
-        createShovel(concurrency, true, 0);
     }
 
     @Override
@@ -261,9 +311,14 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
         sidelineConsumers.removeIf(ScheduledTask::isDone);
     }
 
-    /** @return number of meters removed: this queue's and both its magazines'. */
+    /** @return number of meters removed: this queue's and its magazines'. */
     int closeMeters() {
-        return meters.close(List.of(magazine.getMagazineIdentifier(), sidelineMagazine.getMagazineIdentifier()));
+        final List<String> magazines = new ArrayList<>(List.of(magazine.getMagazineIdentifier(),
+                sidelineMagazine.getMagazineIdentifier()));
+        if (Objects.nonNull(deadMagazine)) {
+            magazines.add(deadMagazine.getMagazineIdentifier());
+        }
+        return meters.close(magazines);
     }
 
     /**
@@ -279,6 +334,108 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
 
     Magazine<String> sidelineMagazine() {
         return sidelineMagazine;
+    }
+
+    Magazine<String> deadMagazine() {
+        return deadMagazine;
+    }
+
+    /**
+     * Fires up to {@code count} messages from {@code store} and deletes each one {@code target}
+     * accepted. One it refused, or failed on, is put back unchanged and the drain stops.
+     */
+    private int drain(final Magazine<String> store, final int count, final Predicate<MagazineData<String>> target) {
+        int moved = 0;
+        while (moved < count) {
+            final MagazineData<String> data;
+            try {
+                data = store.fire();
+            } catch (MagazineException e) {
+                if (e.getErrorCode() == NOTHING_TO_FIRE) {
+                    break;
+                }
+                throw e;
+            }
+            if (Objects.isNull(data)) {
+                break;
+            }
+            if (!accepted(target, data)) {
+                putBack(store, data);
+                break;
+            }
+            store.delete(data);
+            moved++;
+        }
+        return moved;
+    }
+
+    private static boolean accepted(final Predicate<MagazineData<String>> target, final MagazineData<String> data) {
+        try {
+            return target.test(data);
+        } catch (RuntimeException e) {
+            log.warn("Could not move message from '{}'; putting it back", data.getMagazineIdentifier(), e);
+            return false;
+        }
+    }
+
+    /** If this fails too the message stays claimed until it expires. */
+    private static void putBack(final Magazine<String> store, final MagazineData<String> data) {
+        try {
+            store.reload(data.getData(), data.getAttributes());
+            store.delete(data);
+        } catch (RuntimeException e) {
+            log.error("Could not put a message back into '{}'; it stays claimed until it expires",
+                    store.getMagazineIdentifier(), e);
+        }
+    }
+
+    /**
+     * The oldest unclaimed slots of each shard in turn, up to {@code limit}. An empty slot (still
+     * being written, or expired) is skipped; an unreadable payload is returned as null.
+     */
+    private List<Envelope<M>> peek(final Magazine<String> store, final int limit) {
+        if (limit < 1) {
+            return List.of();
+        }
+        final Map<String, MetaData> shards = store.getMetaData();
+        final Map<Integer, Set<Long>> pointers = new HashMap<>();
+        int remaining = limit;
+        for (int shard = 0; shard < store.getShards() && remaining > 0; shard++) {
+            final MetaData meta = shards.get(Utils.getShardId(shard));
+            if (Objects.isNull(meta)) {
+                continue;
+            }
+            final Set<Long> slots = new LinkedHashSet<>();
+            for (long pointer = meta.getFirePointer() + 1; pointer <= meta.getLoadPointer() && remaining > 0;
+                 pointer++) {
+                slots.add(pointer);
+                remaining--;
+            }
+            pointers.put(shard, slots);
+        }
+        final ObjectReader reader = mapper.readerFor(clazz);
+        final List<Envelope<M>> envelopes = new ArrayList<>();
+        for (MagazineData<String> data : store.peek(pointers)) {
+            if (Objects.nonNull(data.getData())) {
+                envelopes.add(EnvelopeAttributes.toEnvelope(data.getAttributes(), readOrNull(reader, data)));
+            }
+        }
+        return envelopes;
+    }
+
+    private M readOrNull(final ObjectReader reader, final MagazineData<String> data) {
+        try {
+            return reader.readValue(data.getData());
+        } catch (JsonProcessingException e) {
+            log.warn("Unreadable message in '{}' shown without its payload", data.getMagazineIdentifier());
+            return null;
+        }
+    }
+
+    private static long pending(final Magazine<String> magazine) {
+        final Collection<MetaData> shards = magazine.getMetaData().values();
+        return Math.max(0L, Utils.getMagazineCount(shards, MetaData::getLoadPointer)
+                - Utils.getMagazineCount(shards, MetaData::getFirePointer));
     }
 
     private void createShovel(int concurrency, boolean autoDelete, int timeIntervalInSecs) {

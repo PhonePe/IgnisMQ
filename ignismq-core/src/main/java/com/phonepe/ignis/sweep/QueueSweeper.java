@@ -17,6 +17,7 @@
 package com.phonepe.ignis.sweep;
 
 import com.phonepe.ignis.storage.EnvelopeAttributes;
+import com.phonepe.ignis.storage.FailedMessageRouter;
 import com.phonepe.ignis.storage.MagazineStorageVisitor;
 import com.phonepe.ignis.common.MagazineRegistry;
 import com.phonepe.ignis.config.MagazineConfig;
@@ -106,7 +107,7 @@ public final class QueueSweeper {
             if (Objects.nonNull(existing)) {
                 // Reusing the live pair also reuses its checkpoint claims, so this pass does not
                 // repeat a write per shard that the consumers already made this window.
-                sweep(queueName, queueEntity, existing.main(), existing.sideline());
+                sweep(queueName, queueEntity, existing.main(), existing.sideline(), existing.dead());
                 return;
             }
             // Not held locally - a queue created on another instance, before the watcher has caught
@@ -116,7 +117,10 @@ public final class QueueSweeper {
             final BaseMagazineStorage<String> magazineStorage = buildStorage(queueEntity);
             sweep(queueName, queueEntity,
                     magazine(magazineStorage, queueName),
-                    magazine(magazineStorage, Utils.getSidelineQueueName(queueName)));
+                    magazine(magazineStorage, Utils.getSidelineQueueName(queueName)),
+                    queueEntity.hasDeadMagazine()
+                            ? magazine(magazineStorage, Utils.getDeadQueueName(queueName))
+                            : null);
         } catch (Exception e) {
             log.error("Sweeping failed for queue {}", queueName, e);
         }
@@ -125,21 +129,25 @@ public final class QueueSweeper {
     public void sweep(final String queueName,
                       final QueueEntity queueEntity,
                       final Magazine<String> magazine,
-                      final Magazine<String> sidelineMagazine) {
+                      final Magazine<String> sidelineMagazine,
+                      final Magazine<String> deadMagazine) {
+        final FailedMessageRouter failedMessageRouter =
+                new FailedMessageRouter(sidelineMagazine, deadMagazine, queueEntity.getMaxAttempts());
         final long now = System.currentTimeMillis();
         final long cutoff = now - queueEntity.getSweepDuration();
-        sweepQuietly(queueName, magazine, sidelineMagazine, queueEntity, cutoff, false);
+        sweepQuietly(queueName, magazine, sidelineMagazine, failedMessageRouter, queueEntity, cutoff, false);
 
         // A message the shovel has just fired out of the sideline is in flight, not abandoned. Two
         // shovel intervals is the same allowance the previous implementation made.
         final long lastShovelTs = now - (queueEntity.getShovelTimeIntervalInSecs() * 2 * 1000L);
-        sweepQuietly(queueName, sidelineMagazine, sidelineMagazine, queueEntity,
+        sweepQuietly(queueName, sidelineMagazine, sidelineMagazine, null, queueEntity,
                 Math.min(cutoff, lastShovelTs), true);
     }
 
     private void sweepQuietly(final String queueName,
                               final Magazine<String> magazine,
                               final Magazine<String> sidelineMagazine,
+                              final FailedMessageRouter failedMessageRouter,
                               final QueueEntity queueEntity,
                               final long cutoffMillis,
                               final boolean isSideline) {
@@ -148,7 +156,7 @@ public final class QueueSweeper {
         final long startNanos = System.nanoTime();
         String outcome = IgnisMetrics.SUCCESS;
         try {
-            sweepMagazine(queueName, magazine, sidelineMagazine, queueEntity, cutoffMillis, isSideline);
+            sweepMagazine(queueName, magazine, sidelineMagazine, failedMessageRouter, queueEntity, cutoffMillis, isSideline);
         } catch (Exception e) {
             outcome = IgnisMetrics.FAILURE;
             // Includes INVALID_REQUEST from firePointerBefore, which means the retained history no
@@ -169,6 +177,7 @@ public final class QueueSweeper {
     private void sweepMagazine(final String queueName,
                                final Magazine<String> magazine,
                                final Magazine<String> sidelineMagazine,
+                               final FailedMessageRouter failedMessageRouter,
                                final QueueEntity queueEntity,
                                final long cutoffMillis,
                                final boolean isSideline) {
@@ -186,7 +195,7 @@ public final class QueueSweeper {
 
         long swept = isSideline ? queueEntity.getSidelineSweptCounter() : queueEntity.getSweptCounter();
         while (!positions.isEmpty()) {
-            swept = sweepRound(queueName, magazine, sidelineMagazine, positions, limits, swept, isSideline);
+            swept = sweepRound(queueName, magazine, sidelineMagazine, failedMessageRouter, positions, limits, swept, isSideline);
         }
     }
 
@@ -218,6 +227,7 @@ public final class QueueSweeper {
     private long sweepRound(final String queueName,
                             final Magazine<String> magazine,
                             final Magazine<String> sidelineMagazine,
+                            final FailedMessageRouter failedMessageRouter,
                             final Map<Integer, Long> positions,
                             final Map<Integer, Long> limits,
                             final long sweptSoFar,
@@ -231,7 +241,7 @@ public final class QueueSweeper {
         for (Map.Entry<Integer, SweepWindow> entry : windows.entrySet()) {
             final int shard = entry.getKey();
             final SweepWindow window = entry.getValue();
-            final ShardOutcome outcome = reHome(magazine, sidelineMagazine, shard, window,
+            final ShardOutcome outcome = reHome(magazine, sidelineMagazine, failedMessageRouter, shard, window,
                     orphans.getOrDefault(shard, List.of()));
 
             swept += outcome.reHomed();
@@ -285,12 +295,13 @@ public final class QueueSweeper {
 
     private ShardOutcome reHome(final Magazine<String> magazine,
                                 final Magazine<String> sidelineMagazine,
+                                final FailedMessageRouter failedMessageRouter,
                                 final int shard,
                                 final SweepWindow window,
                                 final List<MagazineData<String>> orphans) {
         int reHomed = 0;
         for (MagazineData<String> orphan : orphans) {
-            if (!transferred(sidelineMagazine, orphan, magazine != sidelineMagazine)) {
+            if (!transferred(sidelineMagazine, failedMessageRouter, orphan, magazine != sidelineMagazine)) {
                 // Leave the source record exactly where it is: below the fire pointer, inside a
                 // range the watermark will still cover next pass. Advancing past it would be the
                 // one way to lose it, since nowhere else holds a copy.
@@ -319,15 +330,18 @@ public final class QueueSweeper {
 
     /** An orphan from the main magazine was abandoned mid-delivery, which counts as a failed attempt. */
     private static boolean transferred(final Magazine<String> sidelineMagazine,
+                                       final FailedMessageRouter failedMessageRouter,
                                        final MagazineData<String> orphan,
                                        final boolean abandonedDelivery) {
         if (Objects.isNull(orphan.getData()) || orphan.getData().isEmpty()) {
             return true;
         }
         try {
-            return sidelineMagazine.load(orphan.getData(), abandonedDelivery
-                    ? EnvelopeAttributes.failed(orphan.getAttributes(), EnvelopeAttributes.ABANDONED)
-                    : orphan.getAttributes());
+            if (!abandonedDelivery) {
+                return sidelineMagazine.load(orphan.getData(), orphan.getAttributes());
+            }
+            return failedMessageRouter.route(orphan.getData(), orphan.getAttributes(), EnvelopeAttributes.ABANDONED)
+                    != FailedMessageRouter.Outcome.NOT_STORED;
         } catch (Exception e) {
             log.error("Exception re-homing an abandoned message into magazine '{}'",
                     sidelineMagazine.getMagazineIdentifier(), e);

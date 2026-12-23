@@ -36,5 +36,6 @@ public record QueueSummary(String name,
                            Integer maxBatchSize,
                            Integer maxWaitTimeSeconds,
                            String messageHandlerType,
-                           String queueType) {
+                           String queueType,
+                           int maxAttempts) {
 }

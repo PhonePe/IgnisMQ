@@ -338,6 +338,25 @@ public interface MessageHandler<M> {
 | `handle(List<M>)` | Each flushed batch, when the queue **has** a `batchingConfig` | All messages in the batch acknowledged and deleted | All messages in the batch sidelined for retry |
 | `getIgnorableExceptions()` | Exception thrown during handling | — | Exceptions in this set are swallowed: the message is **deleted**, not sidelined |
 
+### Attempt limit and dead messages
+
+A queue gives up on a message after `maxAttempts` failed deliveries (default 5, `-1` for
+unlimited). The message then moves to the queue's **dead store** instead of the sideline, and the
+shovel never redelivers it.
+
+```java
+IQueue<OrderEvent> queue = manager.getQueue("order-events");
+queue.getDeadMessageCount();
+queue.peekDeadMessages(20);        // id, attempt, lastError, payload
+queue.replayDeadMessages(100);     // back to the queue with a fresh attempt count
+queue.purgeDeadMessages();
+```
+
+Over HTTP (Dropwizard bundle): `GET /ignismq/v1/queues/{name}/dead?limit=20` (max 100; role
+`ignismq_read_messages`, since payloads may be sensitive), `POST .../dead/replay?count=100` and
+`POST .../dead/purge?confirm={name}` (operator role).
+Dead messages expire after `messageExpiry`, counted from when they died.
+
 ### Reading message metadata
 
 To see the id, attempt count, publish time, headers or last error, override the envelope methods.
@@ -595,12 +614,12 @@ Trigger an immediate, one-time shovel that stops when the sideline is empty:
 
 ```java
 IQueue<?> queue = manager.getQueue("payment-events");
-queue.shovel(4); // 4 concurrent one-shot tasks on the shared worker pool
+queue.shovelSidelinedMessages(4); // 4 concurrent one-shot tasks on the shared worker pool
 ```
 
 !!! warning "Shovel behavior"
     - **Scheduled shoveling** runs repeatedly at the configured interval
-    - **Manual shovel** (`queue.shovel(concurrency)`) runs once and stops when sideline is drained
+    - **Manual shovel** (`queue.shovelSidelinedMessages(concurrency)`) runs once and stops when sideline is drained
     - Shovels are capped separately from consumers, by the same check — up to 100 of each
 
 ---
@@ -618,7 +637,7 @@ IQueue<OrderEvent> queue = manager.getQueue("order-events");
 // Get all active queues on this instance
 Map<String, IQueue<?>> allQueues = manager.getAllQueues();
 for (Map.Entry<String, IQueue<?>> entry : allQueues.entrySet()) {
-    log.info("Queue: {} unconsumed: {}", entry.getKey(), entry.getValue().getUnconsumedCount());
+    log.info("Queue: {} unconsumed: {}", entry.getKey(), entry.getValue().getPendingMessageCount());
 }
 
 // Get all queue names from persistent storage (across all instances)
@@ -667,7 +686,7 @@ manager.sweepQueue("order-events");
 
 ```java
 IQueue<?> queue = manager.getQueue("order-events");
-long pending = queue.getUnconsumedCount();
+long pending = queue.getPendingMessageCount();
 log.info("Messages waiting to be consumed: {}", pending);
 ```
 
@@ -996,7 +1015,7 @@ manager.getAllQueues().forEach((name, queue) -> {
     QueueMetaData meta = queue.getMetaData();
     log.info("Queue={} published={} consumed={} sidelined={} pending={}",
             name, meta.getPublished(), meta.getConsumed(),
-            meta.getSidelined(), queue.getUnconsumedCount());
+            meta.getSidelined(), queue.getPendingMessageCount());
 });
 
 // Scale up during peak hours
@@ -1008,7 +1027,7 @@ manager.decreaseConsumers("order-events", 8);    // 24 → 16 consumers
 manager.decreaseConsumers("payment-events", 4);  // 12 → 8  consumers
 
 // Emergency: manually trigger shovel for a queue
-manager.getQueue("payment-events").shovel(8);
+manager.getQueue("payment-events").shovelSidelinedMessages(8);
 
 // Emergency: manually trigger sweep
 manager.sweepQueue("payment-events");

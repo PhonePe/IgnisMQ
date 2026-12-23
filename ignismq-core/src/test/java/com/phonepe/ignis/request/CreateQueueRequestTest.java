@@ -185,6 +185,16 @@ class CreateQueueRequestTest {
     }
 
     @Test
+    void maxAttemptsDefaultsToFiveAndAcceptsUnlimited() {
+        assertEquals(Constants.DEFAULT_MAX_ATTEMPTS,
+                CreateQueueRequest.builder().name("Q").concurrency(1).messageHandlerType("h").build().getMaxAttempts());
+        assertTrue(CreateQueueRequest.builder().name("Q").concurrency(1).messageHandlerType("h")
+                .maxAttempts(-1).build().isValid());
+        assertFalse(CreateQueueRequest.builder().name("Q").concurrency(1).messageHandlerType("h")
+                .maxAttempts(0).build().isValid());
+    }
+
+    @Test
     void persistentQueueWithAQueueExpiryIsInvalid() {
         CreateQueueRequest request = CreateQueueRequest.builder()
                 .name("QUEUE_1").concurrency(5).messageHandlerType("handler")

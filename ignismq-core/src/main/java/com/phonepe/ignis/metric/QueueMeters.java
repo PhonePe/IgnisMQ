@@ -49,6 +49,7 @@ public final class QueueMeters {
     private static final String SIDELINED_MESSAGES = "messages.sidelined";
     private static final String IGNORED_MESSAGES = "messages.ignored";
     private static final String REQUEUED_MESSAGES = "messages.requeued";
+    private static final String DEAD_MESSAGES = "messages.dead";
     private static final String BUDGET_EXHAUSTED = "budget.exhausted";
     private static final String POLL_BUSY = "poll.busy";
     private static final String HANDLER_TIMEOUTS = "handler.timeouts";
@@ -126,6 +127,10 @@ public final class QueueMeters {
 
     public void ignored() {
         counter(IGNORED_MESSAGES, IgnisMetrics.MESSAGES, IgnisMetrics.TAG_OUTCOME, IgnisMetrics.IGNORED).increment();
+    }
+
+    public void dead() {
+        counter(DEAD_MESSAGES, IgnisMetrics.MESSAGES, IgnisMetrics.TAG_OUTCOME, IgnisMetrics.DEAD).increment();
     }
 
     public void requeued() {

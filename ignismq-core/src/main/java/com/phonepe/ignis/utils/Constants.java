@@ -70,6 +70,8 @@ public class Constants {
     public static final int MAX_CONSUMERS_ALLOWED = 100;
     public static final int TTL_FACTOR_FOR_QUEUE_EXPIRY = 2;
     public static final int NEVER_EXPIRE = -1;
+    public static final int DEFAULT_MAX_ATTEMPTS = 5;
+    public static final int UNLIMITED_ATTEMPTS = -1;
 
     public static final int SCHEDULER_BASE_THREADS = 2;
     /**

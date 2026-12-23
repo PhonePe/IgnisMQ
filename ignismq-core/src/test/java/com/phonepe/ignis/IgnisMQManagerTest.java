@@ -305,7 +305,7 @@ class IgnisMQManagerTest extends AerospikeTestBase {
         ignisMQManager.createQueue(RequestFactory.createQueueRequest("QUEUE_1", MESSAGE_HANDLER_TYPE));
         MagazineQueue magazineQueue = (MagazineQueue) ignisMQManager.getQueue("QUEUE_1");
 
-        Assertions.assertEquals(0, magazineQueue.getUnconsumedCount());
+        Assertions.assertEquals(0, magazineQueue.getPendingMessageCount());
         Assertions.assertEquals(0, magazineQueue.getMetaData().getPublished());
         Assertions.assertEquals(0, magazineQueue.getMetaData().getConsumed());
 
@@ -358,7 +358,7 @@ class IgnisMQManagerTest extends AerospikeTestBase {
         MagazineQueue magazineQueue = (MagazineQueue) ignisMQManager.getQueue("QUEUE_1");
         final int scheduled = magazineQueue.getNoOfShovelConsumers();
 
-        magazineQueue.shovel(1);
+        magazineQueue.shovelSidelinedMessages(1);
 
         Awaitility.await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(200))
                 .untilAsserted(() -> Assertions.assertEquals(scheduled, magazineQueue.getNoOfShovelConsumers(),
@@ -386,7 +386,7 @@ class IgnisMQManagerTest extends AerospikeTestBase {
         ignisMQManager.createQueue(RequestFactory.createQueueRequest("QUEUE_1", MESSAGE_HANDLER_TYPE));
         MagazineQueue magazineQueue = (MagazineQueue) ignisMQManager.getQueue("QUEUE_1");
 
-        assertIgnisError(ErrorCode.MAX_ALLOWED_CONSUMERS_EXCEEDED, () -> magazineQueue.shovel(100));
+        assertIgnisError(ErrorCode.MAX_ALLOWED_CONSUMERS_EXCEEDED, () -> magazineQueue.shovelSidelinedMessages(100));
     }
 
     @Test

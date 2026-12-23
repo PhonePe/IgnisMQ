@@ -84,7 +84,12 @@ public final class EnvelopeAttributes {
                 : attributes.getString(ID);
     }
 
-    private static long attempt(final MagazineAttributes attributes) {
+    /** Attributes for a message replayed from the dead store: a fresh set of attempts. */
+    public static MagazineAttributes forReplay(final MagazineAttributes attributes) {
+        return attributes == null ? null : attributes.toBuilder().putLong(ATTEMPT, 0L).build();
+    }
+
+    public static long attempt(final MagazineAttributes attributes) {
         final Long attempt = Objects.isNull(attributes) ? null : attributes.getLong(ATTEMPT);
         return Objects.isNull(attempt) ? 0L : attempt;
     }

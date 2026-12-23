@@ -16,6 +16,7 @@
 
 package com.phonepe.ignis.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.phonepe.ignis.IQueue;
@@ -23,18 +24,20 @@ import com.phonepe.ignis.IgnisMQManager;
 import com.phonepe.ignis.IgnisMQSettings;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.ShardDepth;
-import com.phonepe.ignis.response.ActionResult;
-import com.phonepe.ignis.response.InstanceMetrics;
-import com.phonepe.ignis.response.MeterSample;
-import com.phonepe.ignis.response.InstanceQueue;
-import com.phonepe.ignis.response.InstanceView;
-import com.phonepe.ignis.response.QueueDepth;
-import com.phonepe.ignis.response.QueueDetail;
-import com.phonepe.ignis.response.QueueSummary;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.refresh.RefreshableQueue;
 import com.phonepe.ignis.request.ShovelConfig;
+import com.phonepe.ignis.response.ActionResult;
+import com.phonepe.ignis.response.DeadMessages;
+import com.phonepe.ignis.response.InstanceMetrics;
+import com.phonepe.ignis.response.InstanceQueue;
+import com.phonepe.ignis.response.InstanceView;
+import com.phonepe.ignis.response.MeterSample;
+import com.phonepe.ignis.response.QueueDepth;
+import com.phonepe.ignis.response.QueueDetail;
+import com.phonepe.ignis.response.QueueSummary;
+import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.utils.Utils;
 import io.micrometer.core.instrument.Measurement;
 import io.micrometer.core.instrument.Meter;
@@ -42,6 +45,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 
 import javax.ws.rs.BadRequestException;
 import javax.ws.rs.ClientErrorException;
+import javax.ws.rs.InternalServerErrorException;
 import javax.ws.rs.NotFoundException;
 import javax.ws.rs.core.Response;
 import java.time.Duration;
@@ -62,6 +66,7 @@ import java.util.function.Predicate;
  */
 public final class IgnisMQService {
 
+    private static final int MAX_PEEK = 100;
     private static final String SCOPE_CLUSTER = "cluster";
     private static final String SCOPE_INSTANCE = "instance";
 
@@ -122,7 +127,8 @@ public final class IgnisMQService {
         final List<InstanceQueue> queues = new ArrayList<>();
         manager.getAllQueues().forEach((name, queue) -> queues.add(instanceQueue(name, queue)));
         queues.sort(Comparator.comparing(InstanceQueue::name));
-        return new InstanceView(clientId, farmId, settings.getWorkerThreads(), settings.isMetricsEnabled(), queues);
+        return new InstanceView(clientId, farmId, settings.getWorkerThreads(), settings.isMetricsEnabled(), queues,
+                settings);
     }
 
     public InstanceMetrics metrics() {
@@ -170,7 +176,7 @@ public final class IgnisMQService {
         if (concurrency < 1) {
             throw new BadRequestException("concurrency must be at least 1");
         }
-        localQueue(name).shovel(concurrency);
+        localQueue(name).shovelSidelinedMessages(concurrency);
         return new ActionResult(name, "shovel", SCOPE_INSTANCE,
                 "Started a one-shot shovel with " + concurrency + " consumers on this instance.");
     }
@@ -217,6 +223,33 @@ public final class IgnisMQService {
         invalidate(name);
         return new ActionResult(name, "deactivate", SCOPE_CLUSTER,
                 "Deactivated the queue. There is no supported way to activate it again.");
+    }
+
+    public DeadMessages dead(final String name, final int limit) {
+        final IQueue<?> queue = localQueue(name);
+        try {
+            return new DeadMessages(name, queue.getDeadMessageCount(),
+                    queue.peekDeadMessages(Math.min(Math.max(0, limit), MAX_PEEK)));
+        } catch (JsonProcessingException e) {
+            throw new InternalServerErrorException("Could not read dead messages of '" + name + "'", e);
+        }
+    }
+
+    public ActionResult replayDeadMessages(final String name, final int count) {
+        if (count < 1) {
+            throw new BadRequestException("count must be at least 1");
+        }
+        final int replayed = localQueue(name).replayDeadMessages(count);
+        return new ActionResult(name, "replay-dead", SCOPE_CLUSTER,
+                "Moved " + replayed + " dead message(s) back to the queue with a fresh attempt count.");
+    }
+
+    public ActionResult purgeDeadMessages(final String name, final String confirmation) {
+        if (!name.equals(confirmation)) {
+            throw new BadRequestException("Purging dead messages of '" + name + "' requires confirm=" + name);
+        }
+        final int purged = localQueue(name).purgeDeadMessages();
+        return new ActionResult(name, "purge-dead", SCOPE_CLUSTER, "Deleted " + purged + " dead message(s).");
     }
 
     private QueueEntity requireStored(final String name) {
@@ -285,7 +318,8 @@ public final class IgnisMQService {
                 positiveOrNull(entity.getShovelTimeIntervalInSecs()),
                 Objects.isNull(entity.getBatchingConfig()) ? null : entity.getBatchingConfig().getMaxBatchSize(),
                 Objects.isNull(entity.getBatchingConfig()) ? null : entity.getBatchingConfig().getMaxWaitTimeInSecs(),
-                entity.getMessageHandlerType(), entity.type().name());
+                entity.getMessageHandlerType(), entity.type().name(),
+                entity.hasDeadMagazine() ? entity.getMaxAttempts() : Constants.UNLIMITED_ATTEMPTS);
     }
 
     private static Integer positiveOrNull(final int value) {

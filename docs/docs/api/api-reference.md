@@ -14,10 +14,14 @@ The primary interface for interacting with a queue. Generic parameter `M` is the
 |--------|-----------|-------------|
 | `publish` | `boolean publish(M message) throws JsonProcessingException` | Serializes the message to JSON and stores it with a generated id. Returns `true` on success. |
 | `publish` | `boolean publish(Message<M> message) throws JsonProcessingException` | Same, with an optional caller-supplied `id` (e.g. a business key, for idempotency) and `headers`. |
-| `getUnconsumedCount` | `long getUnconsumedCount()` | Returns `publishedCount - consumedCount`, floored at `0`. |
+| `getDeadMessageCount` | `long getDeadMessageCount()` | Messages that reached `maxAttempts`; `0` for a queue without a limit. |
+| `peekDeadMessages` | `List<Envelope<M>> peekDeadMessages(int limit) throws JsonProcessingException` | Up to `limit` dead messages with their id, attempt and last error, without removing them. |
+| `replayDeadMessages` | `int replayDeadMessages(int count)` | Moves up to `count` dead messages back to the queue with `attempt` reset to 0. Returns how many moved. |
+| `purgeDeadMessages` | `int purgeDeadMessages()` | Deletes every dead message. Returns how many. |
+| `getPendingMessageCount` | `long getPendingMessageCount()` | Returns `publishedCount - consumedCount`, floored at `0`. |
 | `getMetaData` | `QueueMetaData getMetaData()` | Returns a snapshot of published, consumed, sidelined, and shovelled counts. |
 | `getShardDepths` | `List<ShardDepth> getShardDepths()` | The same published and consumed counts split by shard of the main magazine, ordered by shard index. Publishing picks a shard at random, so an even spread is expected; a shard far above the others is one whose consumers are behind. |
-| `shovel` | `void shovel(int concurrency)` | Triggers a one-shot shovel operation with auto-delete enabled. |
+| `shovelSidelinedMessages` | `void shovelSidelinedMessages(int concurrency)` | Triggers a one-shot shovel operation with auto-delete enabled. |
 
 ---
 
@@ -296,6 +300,7 @@ Request object for creating a new queue via `IgnisMQManager.createQueue()`.
 |-------|------|---------|-------------|-------------|
 | `name` | `String` | — | `@NotBlank` | Unique queue name. |
 | `shards` | `Integer` | `8` | `@Min(1) @Max(512)` | Shards for the underlying Magazine. Fixed once the queue exists. |
+| `maxAttempts` | `int` | `5` | `>= 1` or `-1` (unlimited) | Failed deliveries before a message moves to the dead store. |
 | `queueType` | `QueueType` | `EPHEMERAL` | Fixed at creation | `EPHEMERAL` expires after `queueExpiry`; `PERSISTENT` lives until deleted. |
 | `messageExpiry` | `TimeToLive` | 2 days | Must be valid; `never()` only for persistent | TTL for individual messages. |
 | `queueExpiry` | `TimeToLive` | 2 days (ephemeral) | Ephemeral only; must be unset for persistent | TTL for the queue itself. |

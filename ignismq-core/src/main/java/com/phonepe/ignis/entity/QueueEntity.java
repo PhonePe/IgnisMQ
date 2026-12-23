@@ -50,10 +50,16 @@ public class QueueEntity {
     private long handlerTimeout;
     private BatchingConfig batchingConfig;
     private QueueType queueType;
+    /** 0 for queues stored before max attempts existed, which are unlimited. */
+    private int maxAttempts;
 
     /** Queues stored before queue types existed are ephemeral. */
     public QueueType type() {
         return QueueType.orDefault(queueType);
+    }
+
+    public boolean hasDeadMagazine() {
+        return maxAttempts > 0;
     }
 
     public int metaDataTtl() {

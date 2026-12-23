@@ -25,6 +25,7 @@ import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.metric.QueueMeters;
 import com.phonepe.ignis.scheduler.HandlerExecutor;
+import com.phonepe.ignis.storage.FailedMessageRouter;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.magazine.Magazine;
 import com.phonepe.magazine.entity.MagazineData;
@@ -254,7 +255,7 @@ class ConsumerMetricsTest {
             firesThen("msg");
             when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
-            new MagazineConsumerTask<>(magazine, sidelineMagazine, handler(true), new ObjectMapper(),
+            new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler(true), new ObjectMapper(),
                     String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, full,
                     HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
 
@@ -384,7 +385,7 @@ class ConsumerMetricsTest {
      * fail at.
      */
     private MagazineConsumerTask<Integer> integerTask(final MessageHandler<Integer> handler) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+        return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 Integer.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
                 HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()), () -> false);
     }
@@ -469,7 +470,7 @@ class ConsumerMetricsTest {
 
     private MagazineConsumerTask<String> batchTask(final MessageHandler<String> handler,
                                                    final int maxBatchSize) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+        return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 String.class, BatchingConfig.builder().maxBatchSize(maxBatchSize)
                 .maxWaitTimeInSecs(1).build(), Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
                 HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()), () -> false);
@@ -499,7 +500,7 @@ class ConsumerMetricsTest {
     }
 
     private MagazineConsumerTask<String> task(final MessageHandler<String> handler) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+        return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
                 HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()), () -> false);
     }

@@ -67,6 +67,7 @@ public final class AerospikeQueueService implements QueueService {
     private static final String MAX_BATCH_SIZE = "maxBatchSize";
     private static final String MAX_WAIT_TIME = "maxWaitTime";
     private static final String QUEUE_TYPE_BIN = "queueType";
+    private static final String MAX_ATTEMPTS_BIN = "maxAttempts";
     private static final String SET_FORMAT = "%s_%s_ignis_queues";
     private static final String STATS_SET_FORMAT = "%s_%s_ignis_stats";
     private static final String STATS_KEY_PREFIX = "queue_depth_";
@@ -164,6 +165,7 @@ public final class AerospikeQueueService implements QueueService {
                 binList.add(new Bin(SWEEP_DURATION_BIN, entity.getSweepDuration()));
                 binList.add(new Bin(HANDLER_TIMEOUT_BIN, entity.getHandlerTimeout()));
                 binList.add(new Bin(QUEUE_TYPE_BIN, entity.type().name()));
+                binList.add(new Bin(MAX_ATTEMPTS_BIN, entity.getMaxAttempts()));
                 if (Objects.nonNull(entity.getBatchingConfig())) {
                     binList.add(new Bin(MAX_BATCH_SIZE, entity.getBatchingConfig().getMaxBatchSize()));
                     binList.add(new Bin(MAX_WAIT_TIME, entity.getBatchingConfig().getMaxWaitTimeInSecs()));
@@ -428,6 +430,7 @@ public final class AerospikeQueueService implements QueueService {
                 .handlerTimeout(record.getLong(HANDLER_TIMEOUT_BIN))
                 .batchingConfig(batchingConfig)
                 .queueType(queueType(record.getString(QUEUE_TYPE_BIN)))
+                .maxAttempts(record.getInt(MAX_ATTEMPTS_BIN))
                 .build();
     }
 

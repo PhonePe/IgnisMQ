@@ -27,9 +27,11 @@ import com.phonepe.ignis.metric.QueueMeters;
 import com.phonepe.ignis.scheduler.HandlerExecutor;
 import com.phonepe.ignis.scheduler.HandlerSaturatedException;
 import com.phonepe.ignis.storage.EnvelopeAttributes;
+import com.phonepe.ignis.storage.FailedMessageRouter;
 import com.phonepe.ignis.storage.StorageFailures;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.magazine.Magazine;
+import com.phonepe.magazine.entity.MagazineAttributes;
 import com.phonepe.magazine.entity.MagazineData;
 import com.phonepe.magazine.exception.ErrorCode;
 import com.phonepe.magazine.exception.MagazineException;
@@ -51,7 +53,7 @@ public final class MagazineConsumerTask<M> implements Runnable {
     private static final long POLL_INTERVAL_IN_MS = 200L;
     private static final String LAST_ERROR_FORMAT = "%s: %s: %s";
     private final Magazine<String> magazine;
-    private final Magazine<String> sidelineMagazine;
+    private final FailedMessageRouter failedMessageRouter;
     private final MessageHandler<M> messageHandler;
     private final ObjectReader reader;
     private final BatchingConfig batchingConfig;
@@ -66,7 +68,7 @@ public final class MagazineConsumerTask<M> implements Runnable {
     private boolean drained;
 
     public MagazineConsumerTask(final Magazine<String> magazine,
-                                final Magazine<String> sidelineMagazine,
+                                final FailedMessageRouter failedMessageRouter,
                                 final MessageHandler<M> messageHandler,
                                 final ObjectMapper mapper,
                                 final Class<M> clazz,
@@ -84,7 +86,7 @@ public final class MagazineConsumerTask<M> implements Runnable {
         this.handlerTimeoutMillis = handlerTimeoutMillis;
         this.runBudgetMillis = runBudgetMillis;
         this.magazine = magazine;
-        this.sidelineMagazine = sidelineMagazine;
+        this.failedMessageRouter = failedMessageRouter;
         this.messageHandler = messageHandler;
         // Every payload is decoded, whatever M is. publish() JSON-encodes unconditionally, so the
         // read side has to decode unconditionally to match it - including for String and the
@@ -334,40 +336,25 @@ public final class MagazineConsumerTask<M> implements Runnable {
     }
 
     /**
-     * Removes the message from the main magazine only once the sideline magazine has accepted it.
-     * <p>
-     * If the transfer fails the record is deliberately left in place. It sits below the fire pointer,
-     * so no consumer will see it again, but that is precisely the range the sweeper scans once the
-     * delivery-time watermark has moved past it, and it will retry the same transfer. Deleting it
-     * here instead would remove the only remaining copy.
+     * Removes the message from the main magazine only once the sideline or dead store has accepted
+     * it. Otherwise it stays below the fire pointer for the sweeper, rather than losing the only copy.
      */
     private void sidelineThenDelete(final MagazineData<String> magazineData, final String reason,
                                     final String error) {
-        if (transferToSideline(magazineData, error)) {
-            meters.sidelined(reason);
-            magazine.delete(magazineData);
-        } else {
-            meters.sidelineRefused(IgnisMetrics.REASON_SIDELINE_REFUSED);
-            log.error("Could not sideline message from queue {}; leaving it in the main magazine for " +
-                    "the sweeper rather than deleting it", magazine.getMagazineIdentifier());
-        }
-    }
-
-    /**
-     * @return true when the payload is safely in the sideline magazine, or when there is no payload
-     * to preserve in the first place.
-     */
-    private boolean transferToSideline(final MagazineData<String> magazineData, final String error) {
-        final String message = magazineData.getData();
-        if (Objects.isNull(message) || message.isEmpty()) {
-            return true;
-        }
-        try {
-            log.warn("Sidelining the messages '{}' to sideline magazine...", message);
-            return sidelineMagazine.load(message, EnvelopeAttributes.failed(magazineData.getAttributes(), error));
-        } catch (Exception e) {
-            log.error("Exception sidelining message '{}'", message, e);
-            return false;
+        switch (failedMessageRouter.route(magazineData.getData(), magazineData.getAttributes(), error)) {
+            case SIDELINED -> {
+                meters.sidelined(reason);
+                magazine.delete(magazineData);
+            }
+            case DEAD -> {
+                meters.dead();
+                magazine.delete(magazineData);
+            }
+            case NOT_STORED -> {
+                meters.sidelineRefused(IgnisMetrics.REASON_SIDELINE_REFUSED);
+                log.error("Could not sideline message from queue {}; leaving it in the main magazine for "
+                        + "the sweeper rather than deleting it", magazine.getMagazineIdentifier());
+            }
         }
     }
 

@@ -66,6 +66,8 @@ public class CreateQueueRequest {
     private final BatchingConfig batchingConfig;
     @NotNull
     private final QueueType queueType;
+    /** Failed deliveries before a message goes to the dead store; {@code -1} = unlimited. */
+    private final int maxAttempts;
 
     @Builder
     @JsonCreator
@@ -79,11 +81,13 @@ public class CreateQueueRequest {
                               @JsonProperty("sweepDurationInMins") final Integer sweepDurationInMins,
                               @JsonProperty("handlerTimeoutInMins") final Integer handlerTimeoutInMins,
                               @JsonProperty("batchingConfig") final BatchingConfig batchingConfig,
-                              @JsonProperty("queueType") final QueueType queueType) {
+                              @JsonProperty("queueType") final QueueType queueType,
+                              @JsonProperty("maxAttempts") final Integer maxAttempts) {
         this.name = name;
         this.shards = Objects.nonNull(shards) ? shards : Constants.DEFAULT_SHARDS;
         this.messageExpiry = Objects.nonNull(messageExpiry) ? messageExpiry : getDefaultTimeToLive();
         this.queueType = QueueType.orDefault(queueType);
+        this.maxAttempts = Objects.nonNull(maxAttempts) ? maxAttempts : Constants.DEFAULT_MAX_ATTEMPTS;
         this.queueExpiry = Objects.nonNull(queueExpiry) || this.queueType == QueueType.PERSISTENT
                 ? queueExpiry : getDefaultTimeToLive();
         this.concurrency = concurrency;
@@ -106,7 +110,7 @@ public class CreateQueueRequest {
     @AssertTrue(message = ErrorMessage.QUEUE_EXPIRY_VALIDATION_MESSAGE)
     @JsonIgnore
     public boolean isValid() {
-        if (!messageExpiry.isValid()) {
+        if (!messageExpiry.isValid() || maxAttempts < 1 && maxAttempts != Constants.UNLIMITED_ATTEMPTS) {
             return false;
         }
         if (queueType == QueueType.PERSISTENT) {

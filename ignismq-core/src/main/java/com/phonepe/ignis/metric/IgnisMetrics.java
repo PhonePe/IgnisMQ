@@ -105,6 +105,7 @@ public final class IgnisMetrics {
     public static final String ACKED = "acked";
     public static final String SIDELINED = "sidelined";
     public static final String REQUEUED = "requeued";
+    public static final String DEAD = "dead";
     public static final String CLEAN = "clean";
     public static final String DRAIN = "ignismq.drain";
     public static final String IGNORED = "ignored";

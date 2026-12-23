@@ -249,6 +249,18 @@ class AerospikeQueueServiceTest extends AerospikeTestBase {
         assertEquals(QueueType.EPHEMERAL, service.get("LEGACY_Q").orElseThrow().type());
     }
 
+    @Test
+    void maxAttemptsRoundTripsAndLegacyRecordsHaveNoDeadStore() {
+        final QueueEntity entity = buildEntity(true);
+        entity.setMaxAttempts(3);
+        service.store("LIMITED_Q", entity, 1200);
+        assertEquals(3, service.get("LIMITED_Q").orElseThrow().getMaxAttempts());
+
+        service.store("LEGACY_LIMIT_Q", buildEntity(true), 1200);
+        aerospikeClient.put(null, registryKey("LEGACY_LIMIT_Q"), Bin.asNull("maxAttempts"));
+        assertFalse(service.get("LEGACY_LIMIT_Q").orElseThrow().hasDeadMagazine());
+    }
+
     private static Key registryKey(final String queue) {
         return new Key(AEROSPIKE_NAMESPACE, String.format("%s_%s_ignis_queues", FARM_ID, CLIENT_ID), queue);
     }

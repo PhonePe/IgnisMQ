@@ -34,9 +34,6 @@ import lombok.extern.jackson.Jacksonized;
 public class MagazineConfig {
 
     @Builder.Default
-    int activeShardRefreshSeconds = MagazineSettings.DEFAULT_ACTIVE_SHARD_REFRESH_SECONDS;
-
-    @Builder.Default
     int activeShardRefreshJitterPercent = MagazineSettings.DEFAULT_ACTIVE_SHARD_REFRESH_JITTER_PERCENT;
 
     @Builder.Default

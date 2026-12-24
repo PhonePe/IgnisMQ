@@ -10,6 +10,8 @@ Requires Magazine 2.2.0. Changes that need action:
 | Behaviour | **New queues get `maxAttempts = 5`**: after 5 failed deliveries a message goes to the dead store instead of being retried forever. Set `maxAttempts(-1)` for the old behaviour. Existing queues stay unlimited |
 | Console | Reading message payloads needs the new role `ignismq_read_messages` |
 | Behaviour | A queue with `backpressure` refuses `publish` at its max depth with `IgnisMQException(QUEUE_FULL)` (HTTP 429). Off unless configured; publishers of such queues must handle it |
+| Behaviour | A queue with `dedupe` refuses a publish without an id (`INVALID_REQUEST`); use `publish(Message)` with an id |
+| Configuration | **Removed:** `consumer.idleMaxPauseMs` and `magazine.activeShardRefreshSeconds`; delete them from your YAML or it fails to load. Both now come from each queue's `deliveryProfile`; use `LOW_LATENCY` where you relied on a low `idleMaxPauseMs` |
 
 ## Upgrading to 2.0
 
@@ -177,9 +179,9 @@ All tunable through `IgnisMQSettings` (see [configuration](api/configuration.md#
   depth gauges are exported by the leader alone: aggregate with `max`, not `sum`.
   `getQueueStats()` no longer reads storage.
 - **Active-shard refresh is 8 s +/- 50%** (was a fixed 5 s).
-- **Idle queues back off** (`consumer.idleMaxPauseMs`, 32 s): a message published on another
-  instance into a drained queue can take up to ~33 s to be picked up (was up to ~12 s). A local
-  publish wakes the queue at once. Set `0` for the old behaviour.
+- **Idle queues back off** to 32 s: a message published on another instance into a drained queue
+  can take up to ~33 s to be picked up (was up to ~12 s). A local publish wakes the queue at once.
+- Since 2.2 both come from the queue's [`deliveryProfile`](api/configuration.md#deliveryprofile).
 - **New queues are pointers-only** (`magazine.metadataMode`). Every instance must run this version
   before the first new queue is created: older versions never see such a queue's shards as active.
   Existing queues keep their mode. Set `POINTERS_AND_COUNTERS` during a rolling upgrade.

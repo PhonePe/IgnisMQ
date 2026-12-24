@@ -58,6 +58,7 @@ public final class QueueMeters {
     private static final String HANDLER_BATCH_SIZE = "handler.batch.size";
     private static final String PUBLISH_REJECTED = "publish.rejected";
     private static final String PUBLISH_DEPTH_WARN = "publish.depth.warn";
+    private static final String PUBLISH_DUPLICATE = "publish.duplicate";
 
     /** Swapped for a discarding registry on {@link #close}, so late recordings register nothing. */
     private final AtomicReference<IgnisMetrics> metrics = new AtomicReference<>();
@@ -117,6 +118,10 @@ public final class QueueMeters {
 
     public void publishDepthWarn() {
         counter(PUBLISH_DEPTH_WARN, IgnisMetrics.PUBLISH_DEPTH_WARN, null, null).increment();
+    }
+
+    public void publishDuplicate() {
+        counter(PUBLISH_DUPLICATE, IgnisMetrics.PUBLISH_DUPLICATE, null, null).increment();
     }
 
     public void recordConsume(final Runnable consumption) {

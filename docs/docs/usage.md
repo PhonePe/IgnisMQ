@@ -357,6 +357,37 @@ Over HTTP (Dropwizard bundle): `GET /ignismq/v1/queues/{name}/dead?limit=20` (ma
 `POST .../dead/purge?confirm={name}` (operator role).
 Dead messages expire after `messageExpiry`, counted from when they died.
 
+### Dedupe
+
+Off by default. With it, each message id is stored once within the window, so a publisher can retry
+safely after a timeout:
+
+```java
+CreateQueueRequest.builder()
+        .name("payments")
+        .dedupe(Dedupe.builder().build())   // window 1 day; Dedupe.builder().window(...) to change
+        ...
+queue.publish(Message.<Payment>builder().id(payment.getId()).payload(payment).build());
+```
+
+A repeated id returns `true` and stores nothing (`ignismq.publish.duplicate`). Every publish must
+carry an id, and costs one extra read and write for the id marker.
+
+Dedupe is **best effort**: the marker is written after the message is stored, so it never drops a
+message, but two publishes of the same id at the same moment, or a marker write that fails after
+the store, can let a duplicate through. Consumers must still be idempotent, also because redelivery
+after a crash or a failed handler is not a publish and is not deduped.
+
+### Delivery profile
+
+`deliveryProfile` trades pickup latency against background reads, per queue, fixed at creation:
+
+| Profile | Poll period | Idle pause cap | Active-shard refresh | Use for |
+|---|---|---|---|---|
+| `LOW_LATENCY` | 250 ms | 1 s | 2 s | Delay-sensitive queues. More background reads per instance per queue |
+| `STANDARD` *(default)* | 1 s | 32 s | 8 s | Most queues |
+| `BACKGROUND` | 5 s | 60 s | 30 s | Bulk / campaign queues where minutes of delay are fine; fewest reads |
+
 ### Backpressure
 
 Off by default. Give a queue a depth limit so a stuck consumer cannot fill the namespace:

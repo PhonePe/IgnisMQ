@@ -16,8 +16,8 @@
 
 package com.phonepe.ignis.consumer;
 
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.config.ConsumerConfig;
-import com.phonepe.ignis.utils.Constants;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -28,35 +28,39 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PollBackoffTest {
 
+    private static final ConsumerConfig CONSUMER = ConsumerConfig.builder().build();
+
     @Test
-    void pauseLastsTheConfiguredTicks() {
+    void pauseLastsTheConfiguredPollPeriods() {
         final PollBackoff backoff = new PollBackoff(
-                ConsumerConfig.builder().busyPauseMinTicks(1).busyPauseMaxTicks(1).build());
+                ConsumerConfig.builder().busyPauseMinTicks(1).busyPauseMaxTicks(1).build(), DeliveryProfile.STANDARD);
         assertFalse(backoff.paused(OptionalInt.empty()));
         backoff.pause();
         assertTrue(backoff.paused(OptionalInt.empty()));
-        await().atMost(Duration.ofMillis(Constants.DELAY_PERIOD_IN_MS + 500L))
-                .until(() -> !backoff.paused(OptionalInt.empty()));
+        await().atMost(Duration.ofMillis(1_500L)).until(() -> !backoff.paused(OptionalInt.empty()));
     }
 
     @Test
-    void idlePauseDoublesUpToTheCapAndEscalatesOncePerPause() {
-        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().idleMaxPauseMs(1_500L).build());
+    void idlePauseStartsAtOnePollPeriodDoublesToTheCapAndEscalatesOncePerPause() {
+        final PollBackoff backoff = new PollBackoff(CONSUMER, DeliveryProfile.LOW_LATENCY);
         backoff.idle();
         backoff.idle(); // a second consumer reporting the same pause does not escalate
         assertTrue(backoff.paused(OptionalInt.empty()));
-        await().atMost(Duration.ofMillis(Constants.DELAY_PERIOD_IN_MS + 500L))
-                .until(() -> !backoff.paused(OptionalInt.empty()));
-        backoff.idle(); // 2 s, capped at 1.5 s
+        await().atMost(Duration.ofMillis(500L)).until(() -> !backoff.paused(OptionalInt.empty()));
+        backoff.idle(); // 500 ms
+        await().atMost(Duration.ofMillis(900L)).until(() -> !backoff.paused(OptionalInt.empty()));
+        backoff.idle(); // 1 s, the cap
+        await().atMost(Duration.ofMillis(1_400L)).until(() -> !backoff.paused(OptionalInt.empty()));
+        backoff.idle(); // 2 s, capped at 1 s
         final long start = System.currentTimeMillis();
-        await().atMost(Duration.ofMillis(2_500L)).until(() -> !backoff.paused(OptionalInt.empty()));
+        await().atMost(Duration.ofMillis(2_000L)).until(() -> !backoff.paused(OptionalInt.empty()));
         final long paused = System.currentTimeMillis() - start;
-        assertTrue(paused >= 1_400L && paused < 2_000L, "paused " + paused + " ms");
+        assertTrue(paused >= 900L && paused < 1_400L, "paused " + paused + " ms");
     }
 
     @Test
     void wakeEndsAnIdlePauseButNotABusyOne() {
-        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+        final PollBackoff backoff = new PollBackoff(CONSUMER, DeliveryProfile.STANDARD);
         backoff.idle();
         assertFalse(backoff.paused(OptionalInt.of(1)));
         backoff.idle();
@@ -66,25 +70,16 @@ class PollBackoffTest {
     }
 
     @Test
-    void idleBackoffCanBeDisabled() {
-        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().idleMaxPauseMs(0).build());
-        backoff.idle();
-        assertFalse(backoff.paused(OptionalInt.empty()));
-        final ConsumerConfig negative = ConsumerConfig.builder().idleMaxPauseMs(-1).build();
-        assertThrows(IllegalArgumentException.class, () -> new PollBackoff(negative));
-    }
-
-    @Test
     void invalidTicksAreRejected() {
         final ConsumerConfig zeroMin = ConsumerConfig.builder().busyPauseMinTicks(0).build();
         final ConsumerConfig maxBelowMin = ConsumerConfig.builder().busyPauseMinTicks(3).busyPauseMaxTicks(2).build();
-        assertThrows(IllegalArgumentException.class, () -> new PollBackoff(zeroMin));
-        assertThrows(IllegalArgumentException.class, () -> new PollBackoff(maxBelowMin));
+        assertThrows(IllegalArgumentException.class, () -> new PollBackoff(zeroMin, DeliveryProfile.STANDARD));
+        assertThrows(IllegalArgumentException.class, () -> new PollBackoff(maxBelowMin, DeliveryProfile.STANDARD));
     }
 
     @Test
     void warningIsRateLimitedAndCountsWhatItSuppressed() {
-        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+        final PollBackoff backoff = new PollBackoff(CONSUMER, DeliveryProfile.STANDARD);
         assertEquals(0, backoff.warnable());
         assertEquals(-1, backoff.warnable());
         assertEquals(-1, backoff.warnable());

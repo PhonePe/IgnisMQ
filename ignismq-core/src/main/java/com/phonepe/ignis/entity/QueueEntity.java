@@ -17,6 +17,7 @@
 package com.phonepe.ignis.entity;
 
 import com.phonepe.ignis.common.Backpressure;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.config.BatchingConfig;
 import lombok.AllArgsConstructor;
@@ -55,10 +56,18 @@ public class QueueEntity {
     private int maxAttempts;
     /** Null = no depth limit. */
     private Backpressure backpressure;
+    /** Seconds a published id is remembered; 0 = no dedupe. */
+    private int dedupeWindow;
+    private DeliveryProfile deliveryProfile;
 
     /** Queues stored before queue types existed are ephemeral. */
     public QueueType type() {
         return QueueType.orDefault(queueType);
+    }
+
+    /** Queues stored before delivery profiles existed are standard. */
+    public DeliveryProfile profile() {
+        return DeliveryProfile.orDefault(deliveryProfile);
     }
 
     public boolean hasDeadMagazine() {

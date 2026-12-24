@@ -20,6 +20,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.common.Message;
 import com.phonepe.ignis.common.MessageHandler;
@@ -46,10 +47,13 @@ import com.phonepe.ignis.storage.BaseStorage;
 import com.phonepe.ignis.storage.EnvelopeAttributes;
 import com.phonepe.ignis.storage.FailedMessageRouter;
 import com.phonepe.ignis.storage.MagazineStorageVisitor;
+import com.phonepe.ignis.storage.PublishDeduper;
 import com.phonepe.ignis.utils.Constants;
+import com.phonepe.ignis.utils.ErrorMessage;
 import com.phonepe.ignis.utils.Utils;
 import com.phonepe.magazine.Magazine;
 import com.phonepe.magazine.core.BaseMagazineStorage;
+import com.phonepe.magazine.entity.MagazineAttributes;
 import com.phonepe.magazine.entity.MagazineData;
 import com.phonepe.magazine.entity.MetaData;
 import com.phonepe.magazine.exception.MagazineException;
@@ -98,6 +102,9 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
     private final QueueMeters meters;
     private final PollBackoff pollBackoff;
     private final PublishGuard publishGuard;
+    /** Null when the queue does not dedupe. */
+    private final PublishDeduper deduper;
+    private final long pollPeriodMs;
 
     MagazineQueue(
             final String clientId,
@@ -123,11 +130,17 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
             final ConsumerConfig consumerConfig,
             final MagazineConfig magazineConfig,
             final int maxAttempts,
-            final Supplier<QueueStat> depthSnapshot) {
+            final Supplier<QueueStat> depthSnapshot,
+            final DeliveryProfile deliveryProfile,
+            final int dedupeWindowSeconds) {
         this.meters = new QueueMeters(metrics, queueName);
         this.publishGuard = new PublishGuard(queueName, depthSnapshot, meters, System::currentTimeMillis);
         this.messageExpirySeconds = recordTtlInSeconds;
-        this.pollBackoff = new PollBackoff(consumerConfig);
+        this.pollBackoff = new PollBackoff(consumerConfig, deliveryProfile);
+        this.pollPeriodMs = deliveryProfile.getPollPeriodMs();
+        this.deduper = dedupeWindowSeconds > 0
+                ? PublishDeduper.of(storage, client, farmId, clientId, queueName, dedupeWindowSeconds)
+                : null;
         this.messageHandler = messageHandler;
         this.mapper = mapper;
         this.clazz = clazz;
@@ -141,7 +154,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
         // Caffeine caches held for the lifetime of the queue, and bought nothing.
         final BaseMagazineStorage<String> magazineStorage = storage.accept(new MagazineStorageVisitor(
                 clientId, recordTtlInSeconds, metaDataTtlInSeconds, client, queueShards, farmId,
-                meterRegistry, sweepDurationInMillis, magazineConfig));
+                meterRegistry, sweepDurationInMillis, magazineConfig, deliveryProfile));
         this.magazine = Magazine.<String>builder()
                 .baseMagazineStorage(magazineStorage)
                 .magazineIdentifier(queueName)
@@ -170,9 +183,19 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
         return publish(Message.of(message));
     }
 
+    /**
+     * @throws IgnisMQException QUEUE_FULL at the queue's backpressure limit; INVALID_REQUEST without
+     *                          an id on a queue that dedupes.
+     */
     @Override
     public boolean publish(final Message<M> published) throws JsonProcessingException {
         publishGuard.check();
+        if (Objects.nonNull(deduper) && Objects.isNull(published.getId())) {
+            throw IgnisMQException.builder()
+                    .errorCode(ErrorCode.INVALID_REQUEST)
+                    .message(ErrorMessage.MESSAGE_ID_REQUIRED)
+                    .build();
+        }
         final M message = published.getPayload();
         log.debug("Publishing '{}' message in queue '{}'", message, magazine.getMagazineIdentifier());
         // Timed by hand rather than through Timer.recordCallable, which would force the checked
@@ -180,8 +203,19 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
         final long startNanos = System.nanoTime();
         boolean failed = false;
         try {
-            final boolean loaded = magazine.load(mapper.writeValueAsString(message),
-                    EnvelopeAttributes.forPublish(published.getId(), published.getHeaders()));
+            final String payload = mapper.writeValueAsString(message);
+            final MagazineAttributes attributes = EnvelopeAttributes.forPublish(published.getId(),
+                    published.getHeaders());
+            if (Objects.nonNull(deduper) && deduper.seen(published.getId())) {
+                meters.publishDuplicate();
+                log.info("Dropped a duplicate publish of id '{}' to queue '{}'", published.getId(),
+                        magazine.getMagazineIdentifier());
+                return true;
+            }
+            final boolean loaded = magazine.load(payload, attributes);
+            if (loaded && Objects.nonNull(deduper)) {
+                deduper.remember(published.getId());
+            }
             pollBackoff.wake();
             return loaded;
         } catch (RuntimeException | JsonProcessingException e) {
@@ -261,7 +295,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
                                 mapper, clazz, batchingConfig, Constants.CONSUMER_RUN_BUDGET_IN_MS,
                                 handlerExecutor, handlerTimeoutMillis, meters, pollBackoff, scheduler::isStopped),
                         Constants.INITIAL_DELAY_IN_MS,
-                        Constants.DELAY_PERIOD_IN_MS)));
+                        pollPeriodMs)));
         log.info("Created {} new consumers of queue '{}', Total consumers = {}",
                 count, magazine.getMagazineIdentifier(), consumers.size());
     }
@@ -518,7 +552,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
 
     /**
      * An auto-deleting shovel drains once and stops; a configured one repeats on its interval, or
-     * on the default poll period when no interval was given.
+     * on the queue's poll period when no interval was given.
      */
     private ScheduledTask scheduleShovel(final ShovelTask shovelTask, final boolean autoDelete,
                                          final int timeIntervalInSecs) {
@@ -526,7 +560,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
             return scheduler.scheduleOnce(shovelTask, Constants.INITIAL_DELAY_IN_MS);
         }
         final long periodMillis = timeIntervalInSecs == 0
-                ? Constants.DELAY_PERIOD_IN_MS
+                ? pollPeriodMs
                 : timeIntervalInSecs * 1000L;
         return scheduler.scheduleRepeating(shovelTask, Constants.INITIAL_DELAY_IN_MS, periodMillis);
     }

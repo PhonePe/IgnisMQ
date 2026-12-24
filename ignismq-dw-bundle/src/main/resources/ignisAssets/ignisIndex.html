@@ -899,6 +899,8 @@
         ['max attempts', queue.maxAttempts < 0 ? 'unlimited' : queue.maxAttempts],
         ['backpressure', queue.backpressure ? `max ${num(queue.backpressure.maxDepth)}, warn at `
           + `${queue.backpressure.warnAtPct}%` : 'off'],
+        ['delivery', queue.deliveryProfile.toLowerCase().replace('_', ' ')],
+        ['dedupe', queue.dedupeWindowSeconds === null ? 'off' : `on id, ${duration(queue.dedupeWindowSeconds * 1000)} window`],
         ['created', new Date(queue.createdAt).toLocaleString()]
       ].map(cell).join('');
       const settings = [
@@ -1381,6 +1383,7 @@
       'ignismq.queue.expiry.headroom': 'Seconds until the oldest waiting message expires unconsumed (message expiry minus lag). Alert when it gets small. Absent when messages never expire.',
       'ignismq.publish.rejected': 'Publishes refused with QUEUE_FULL because the queue was at its max depth (backpressure). The message was not stored; the publisher must retry later.',
       'ignismq.publish.depth.warn': 'Publishes accepted while the queue was past its backpressure warn threshold. A steady rate means the queue is filling and will soon refuse publishes.',
+      'ignismq.publish.duplicate': 'Publishes dropped because the same message id was already published to the queue within its dedupe window. The publisher got success; nothing was stored. Usually publisher retries.',
       'ignismq.queue.max.depth': 'The max depth (pending + sidelined + dead) at which publishing is refused. Present only for queues with backpressure; compare with the stored count.',
       'ignismq.shovel.failed': 'Messages the shovel could neither move back to the queue nor return to the sideline. They stay for the sweeper; a rising count means storage trouble.',
       'ignismq.queue.shovelled': 'Messages moved back out of the sideline into the main queue to be retried.',

@@ -26,10 +26,12 @@ import lombok.NoArgsConstructor;
 public class ErrorMessage {
     public static final String BACKPRESSURE_VALIDATION_MESSAGE
             = "backpressure maxDepth must be at least 1 and warnAtPct between 1 and 99";
+    public static final String DEDUPE_VALIDATION_MESSAGE = "dedupe window must be a finite, valid duration";
+    public static final String MESSAGE_ID_REQUIRED = "This queue dedupes on the message id, so a publish must carry one";
     public static final String QUEUE_EXPIRY_VALIDATION_MESSAGE
             = "Expiry must be less than allowed expiry and Queue expiry cannot be less than message expiry. "
             + "A persistent queue must not set a queue expiry; only a persistent queue may use a never-expiring "
             + "message expiry (-1); maxAttempts must be at least 1, or -1 for unlimited; "
-            + BACKPRESSURE_VALIDATION_MESSAGE;
+            + BACKPRESSURE_VALIDATION_MESSAGE + "; " + DEDUPE_VALIDATION_MESSAGE;
     public static final String MESSAGE_HANDLER_NOT_REGISTERED = "Message Handler not registered for the specified type in queue request.";
 }

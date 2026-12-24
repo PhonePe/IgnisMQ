@@ -49,10 +49,11 @@ IgnisMQ also passes its `MeterRegistry` to Magazine, so `magazine.*` meters appe
 |---|---|---|---|
 | `ignismq.publish` | Timer | `queue`, `outcome` | One `publish()` call: serialisation plus the storage write. A publish refused by backpressure is not recorded here |
 | `ignismq.publish.rejected` | Counter | `queue` | Publishes refused with `QUEUE_FULL` (backpressure). Registered on first use. **Alert on this** |
+| `ignismq.publish.duplicate` | Counter | `queue` | Publishes dropped because the id was already published within the queue's dedupe window. The publisher got `true`. Registered on first use |
 | `ignismq.publish.depth.warn` | Counter | `queue` | Publishes accepted while the queue was past its backpressure warn threshold. Registered on first use |
 | `ignismq.consume` | Timer | `queue` | **Processing one batch after it has been claimed.** See the scope note below |
 | `ignismq.messages` | Counter | `queue`, `outcome` | Terminal disposition per message: `acked`, `sidelined`, `ignored`, `requeued` (interrupted by a drain timeout on `stop()` and put back on the main queue), or `dead` (reached `maxAttempts`; **alert on this**) |
-| `ignismq.poll` | Counter | `queue`, `result` | Whether a poll returned work. A high `empty` rate means consumers are over-provisioned for the traffic. `busy` (registered on first use) is a poll that hit a transient storage failure (KEY_BUSY, timeout, retries exhausted) and paused the queue's polls for 1-3 s. Idle backoff (`consumer.idleMaxPauseMs`) lowers the `empty` rate on idle queues: skipped ticks are not polls |
+| `ignismq.poll` | Counter | `queue`, `result` | Whether a poll returned work. A high `empty` rate means consumers are over-provisioned for the traffic. `busy` (registered on first use) is a poll that hit a transient storage failure (KEY_BUSY, timeout, retries exhausted) and paused the queue's polls for 1-3 s. Idle backoff (the queue's delivery profile) lowers the `empty` rate on idle queues: skipped ticks are not polls |
 | `ignismq.sideline` | Counter | `queue`, `reason` | Why a message was sidelined, including `sideline_refused` |
 | `ignismq.consumer.budget.exhausted` | Counter | `queue` | A consumer handed its thread back with work still waiting |
 

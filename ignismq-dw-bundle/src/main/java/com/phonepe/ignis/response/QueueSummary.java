@@ -17,11 +17,14 @@
 package com.phonepe.ignis.response;
 
 import com.phonepe.ignis.common.Backpressure;
+
 /**
  * One queue as storage describes it, plus whether this process is one of the instances serving it.
  * <p>
  * Everything here except {@code heldHere} is true of the cluster. {@code heldHere} is true of this
  * process only, and is present because it decides which of the other views can answer at all.
+ *
+ * @param dedupeWindowSeconds null when the queue does not dedupe.
  */
 public record QueueSummary(String name,
                            boolean active,
@@ -40,5 +43,7 @@ public record QueueSummary(String name,
                            String messageHandlerType,
                            String queueType,
                            int maxAttempts,
-                           Backpressure backpressure) {
+                           Backpressure backpressure,
+                           Integer dedupeWindowSeconds,
+                           String deliveryProfile) {
 }

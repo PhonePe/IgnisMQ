@@ -18,6 +18,7 @@ package com.phonepe.ignis.storage;
 import com.aerospike.client.Record;
 import com.aerospike.client.policy.ScanPolicy;
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.util.AerospikeTestBase;
 import com.phonepe.ignis.utils.Constants;
@@ -109,7 +110,7 @@ class MagazineStorageVisitorTest extends AerospikeTestBase {
         final StorageClient client = mock(StorageClient.class);
         when(client.getClient()).thenReturn(aerospikeClient);
         return new MagazineStorageVisitor(CLIENT_ID, 300, 600, client, 1, FARM_ID,
-                new SimpleMeterRegistry(), 20 * 60 * 1000L, config);
+                new SimpleMeterRegistry(), 20 * 60 * 1000L, config, DeliveryProfile.STANDARD);
     }
 
     private long loadCounter() {

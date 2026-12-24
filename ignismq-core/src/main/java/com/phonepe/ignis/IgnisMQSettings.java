@@ -20,6 +20,7 @@ import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.config.QueueDepthMetricsConfig;
 import com.phonepe.ignis.config.RegistryConfig;
+import com.phonepe.ignis.config.SweeperConfig;
 import com.phonepe.ignis.utils.Constants;
 import lombok.Builder;
 import lombok.Value;
@@ -67,6 +68,10 @@ public class IgnisMQSettings {
     /** Queue depth: leader-computed, shared snapshot; see {@link QueueDepthMetricsConfig}. */
     @Builder.Default
     QueueDepthMetricsConfig queueDepthMetrics = QueueDepthMetricsConfig.builder().build();
+
+    /** How often the leader sweeps for messages abandoned by a dead consumer. */
+    @Builder.Default
+    SweeperConfig sweeper = SweeperConfig.builder().build();
 
     /** On stop, how long consumers may finish claimed messages before being interrupted. */
     @Builder.Default

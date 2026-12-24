@@ -21,6 +21,7 @@ import com.phonepe.ignis.IgnisMQManager;
 import com.phonepe.ignis.IgnisMQSettings;
 import com.phonepe.ignis.MagazineQueue;
 import com.phonepe.ignis.common.Backpressure;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.QueueType;
@@ -249,6 +250,9 @@ public final class ConsoleDemoApplication extends Application<ConsoleDemoConfigu
                 .queueType(persistent(name) ? QueueType.PERSISTENT : QueueType.EPHEMERAL)
                 .maxAttempts(persistent(name) ? 5 : 0)
                 .backpressure(backpressure(name))
+                .dedupeWindow(name.equals(SERVED_HERE) ? 86_400 : 0)
+                .deliveryProfile(name.equals(SERVED_HERE) ? DeliveryProfile.LOW_LATENCY
+                        : name.startsWith("SEND_") ? DeliveryProfile.BACKGROUND : DeliveryProfile.STANDARD)
                 .sweepDuration(1_200_000L)
                 .handlerTimeout(600_000L)
                 .shovelConcurrency(name.equals(SERVED_HERE) ? 4 : -1)

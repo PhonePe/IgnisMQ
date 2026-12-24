@@ -116,6 +116,7 @@ class QueueMetersTest {
         meters.recordShovel(1L, IgnisMetrics.FAILURE);
         meters.publishRejected();
         meters.publishDepthWarn();
+        meters.publishDuplicate();
     }
 
     @Test

@@ -361,7 +361,7 @@ public final class IgnisMQService {
                 Objects.isNull(entity.getBatchingConfig()) ? null : entity.getBatchingConfig().getMaxWaitTimeInSecs(),
                 entity.getMessageHandlerType(), entity.type().name(),
                 entity.hasDeadMagazine() ? entity.getMaxAttempts() : Constants.UNLIMITED_ATTEMPTS,
-                entity.getBackpressure());
+                entity.getBackpressure(), positiveOrNull(entity.getDedupeWindow()), entity.profile().name());
     }
 
     private static Integer positiveOrNull(final int value) {

@@ -37,10 +37,29 @@ Defines all properties of a queue at creation time.
 | `concurrency`        | `int`            | *(required)*         | `@Min(1)` `@Max(100)`       | Consumers for this queue, in **this** process. A target share of `workerThreads`, not dedicated threads. |
 | `messageHandlerType` | `String`         | *(required)*         | `@NotNull`                   | Identifier used to look up the registered `MessageHandler` for this queue.                           |
 | `shovelConfig`       | `ShovelConfig`   | `null` *(disabled)*  | —                            | If set, enables the shovelling process for retrying failed messages. See [ShovelConfig](#shovelconfig). |
-| `sweepDurationInMins`| `int`            | `20`                 | `@Min(5)` `@Max(300)`       | **Age threshold, not an interval.** A message claimed longer ago than this is treated as abandoned. The sweep itself runs every 15 minutes. Capped at 12 hours. |
+| `sweepDurationInMins`| `int`            | `20`                 | `@Min(5)` `@Max(300)`       | **Age threshold, not an interval.** A message claimed longer ago than this is treated as abandoned. The sweep itself runs every `sweeper.periodMs` (15 minutes). Capped at 12 hours. |
 | `handlerTimeoutInMins`| `int`           | `10`                 | `@Min(1)` `@Max(30)`        | How long a handler may run before its message is sidelined. Clamped to at most half of `sweepDuration`. |
 | `batchingConfig`     | `BatchingConfig` | `null` *(single-message mode)* | —                    | If set, enables batched delivery. See [BatchingConfig](#batchingconfig).                             |
+| `dedupe`             | `Dedupe`         | `null` *(off)*       | `window`: finite `TimeToLive`, default 1 day | Each message id is stored once per `window`, consumed or not. A duplicate publish returns `true`, stores nothing and counts `ignismq.publish.duplicate`. A publish without an id is refused (`INVALID_REQUEST`). Best effort: never drops a message, but concurrent publishes of one id, or a failed marker write, can let a duplicate through. Costs one extra read and write per publish. Fixed at creation. |
+| `deliveryProfile`    | `DeliveryProfile`| `STANDARD`           | Fixed at creation            | Pickup latency against background reads. See [DeliveryProfile](#deliveryprofile). |
 | `backpressure`       | `Backpressure`   | `null` *(no limit)*  | `maxDepth` &ge; 1 (default 10,000,000); `warnAtPct` 1–99 (default 70) | Publish warns from `warnAtPct`% of `maxDepth` and is refused with `QUEUE_FULL` at `maxDepth` (pending + sidelined + dead). Soft limit from the leader's depth snapshot (~80 s stale). Changeable later with `updateBackpressure`. See [Backpressure](api-reference.md#backpressure). |
+
+## DeliveryProfile
+
+How quickly consumers notice new messages, against how many background reads they make. Applies to
+the queue's consumers on every instance.
+
+| Profile | Poll period | Idle pause cap | Active-shard refresh | Use for |
+|---|---|---|---|---|
+| `LOW_LATENCY` | 250 ms | 1 s | 2 s | Delay-sensitive queues. More background reads per instance per queue |
+| `STANDARD` *(default)* | 1 s | 32 s | 8 s | Most queues |
+| `BACKGROUND` | 5 s | 60 s | 30 s | Bulk / campaign queues where minutes of delay are fine; fewest reads |
+
+The idle pause starts at one poll period and doubles to the cap; it ends on a delivered message, a
+local publish, or Magazine's cached active-shard count rising above 0, so the cap is the worst-case
+delay before a message published on another instance is picked up. The busy pause after a storage
+failure is `consumer.busyPauseMinTicks..MaxTicks` poll periods. Active-shard refresh is jittered by
+`magazine.activeShardRefreshJitterPercent`.
 
 ## IgnisMQSettings
 
@@ -53,10 +72,11 @@ Process-wide tunables, passed as the manager's last constructor argument. `null`
 | `metricsEnabled` | `boolean` | `true` | When false, every `ignismq.*` meter becomes a no-op — and so do Magazine's `magazine.*` meters. |
 | `perQueueStorageMetrics` | `boolean` | `false` | When false, Magazine's `magazine.*` meters are folded into `magazine=main` and `magazine=sideline` for the whole process rather than kept per queue. Turn on to find which queue drives storage load. `ignismq.*` meters are per queue either way. |
 | `registry` | `RegistryConfig` | see below | Queue-registry listing cache and retries. |
-| `consumer` | `ConsumerConfig` | see below | Consumer pause after a transient storage failure, and idle backoff. |
+| `consumer` | `ConsumerConfig` | see below | Consumer pause after a transient storage failure. Poll period and idle backoff come from each queue's [delivery profile](#deliveryprofile). |
 | `magazine` | `MagazineConfig` | see below | Magazine storage tuning for every queue. |
 | `queueDepthMetrics` | `QueueDepthMetricsConfig` | see below | Leader-computed, shared queue depth. Always on. |
-| `drainTimeoutMs` | `long` | `10000` | On `stop()`, how long consumers may finish messages they already claimed (&ge; 0). Anything still running is interrupted and put back on the main queue unchanged (not counted as an attempt). Keep it below your pod / Dropwizard shutdown grace period. |
+| `sweeper` | `SweeperConfig` | see below | How often the leader sweeps for messages abandoned by a crashed consumer. |
+| `drainTimeoutMs` | `long` | `10000` | On `stop()`, how long consumers may finish messages they already claimed. Anything still running is interrupted and put back on the main queue unchanged (not counted as an attempt). Keep it below your pod / Dropwizard shutdown grace period. |
 
 ### RegistryConfig
 
@@ -67,18 +87,24 @@ Process-wide tunables, passed as the manager's last constructor argument. `null`
 | `maxAttempts` | `2` | Attempts per registry call, the first included. Independent of the application's Aerospike `retries`. |
 | `retryMinDelayMs` / `retryMaxDelayMs` | `50` / `150` | Random wait between attempts. |
 
+### SweeperConfig
+
+| Field | Default | Description |
+|---|---|---|
+| `periodMs` | `900000` (15 min) | Pause between sweep passes; at least `60000`. A crashed consumer's messages come back between `sweepDurationInMins` and that plus `periodMs` after they were claimed. Each pass reads every queue's checkpoint history, so shorter periods cost more leader reads. |
+| `initialDelayMs` | `600000` (10 min) | Delay before the first pass after start. |
+
 ### ConsumerConfig
 
 | Field | Default | Description |
 |---|---|---|
-| `busyPauseMinTicks` / `busyPauseMaxTicks` | `1` / `3` | After a transient storage failure (KEY_BUSY, timeout, retries exhausted) the queue's polls on this instance pause for a random number of consumer ticks (1 s each) in this range. Logged as one WARN per minute per queue, counted as `ignismq.poll{result=busy}`. |
-| `idleMaxPauseMs` | `32000` | A queue that finds nothing to fire pauses its polls on this instance for 1 s, doubling up to this cap. Ends on a delivered message, a local publish, or Magazine's cached active-shard count rising above 0. Since Magazine refreshes active shards only when polled, this also cuts idle refresh reads (about 4x at the default), and it is the worst-case delay before a message published on another instance is picked up here. `0` disables. |
+| `busyPauseMinTicks` / `busyPauseMaxTicks` | `1` / `3` | After a transient storage failure (KEY_BUSY, timeout, retries exhausted) the queue's polls on this instance pause for a random number of poll periods (the queue's [delivery profile](#deliveryprofile); 1 s for `STANDARD`) in this range. Logged as one WARN per minute per queue, counted as `ignismq.poll{result=busy}`. |
 
 ### MagazineConfig
 
 | Field | Default | Description |
 |---|---|---|
-| `activeShardRefreshSeconds` / `activeShardRefreshJitterPercent` | `8` / `50` | Active-shard refresh, landing within 4-12 s. The main idle read-load lever, and the worst-case wake-up delay on an idle queue. |
+| `activeShardRefreshJitterPercent` | `50` | Spread of the active-shard refresh around the queue's [delivery profile](#deliveryprofile) period (8 s ± 50% for `STANDARD`), so instances don't refresh in lockstep. |
 | `fireHistoryEnabled` / `fireHistoryEntries` | `true` / `32` | Delivery-time checkpoints the sweeper relies on. Disabling them leaves the sweeper blind. |
 | `inFlightWriteWaitMs` | `1000` | How long a consumer waits on a claimed slot whose write is still in flight. |
 | `retry` | 3 attempts, 20-200 ms | Magazine's retry of transient Aerospike failures (capped exponential backoff, full jitter). |
@@ -205,7 +231,6 @@ These values are defined in `Constants.java` and cannot be changed at runtime.
 | Constant                      | Value       | Description                                                       |
 |-------------------------------|-------------|-------------------------------------------------------------------|
 | `INITIAL_DELAY_IN_MS`         | `1000`      | Delay (ms) before the first consumer poll cycle starts.           |
-| `DELAY_PERIOD_IN_MS`          | `1000`      | Interval (ms) between successive consumer poll cycles.            |
 | `WATCHER_INITIAL_DELAY_IN_MS` | `60000`     | Delay (ms) before the watcher thread begins its first run.        |
 | `REFRESH_INTERVAL_IN_MS`      | `300000`    | Interval (ms) between queue metadata refresh cycles.              |
 | `SHOVEL_DELAY_IN_MS`          | `10000`     | Delay (ms) before retrying a one-shot shovel that failed. Not the first-run delay, which is `INITIAL_DELAY_IN_MS`. |

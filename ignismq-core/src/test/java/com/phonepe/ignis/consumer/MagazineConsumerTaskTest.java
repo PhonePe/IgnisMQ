@@ -23,6 +23,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.config.BatchingConfig;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.metric.QueueMeters;
@@ -279,7 +280,7 @@ class MagazineConsumerTaskTest {
         // the loop terminates on the budget at all, and asserting it against the real value would
         // cost this suite thirty seconds to learn nothing extra.
         new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler(true), new ObjectMapper(),
-                String.class, null, 1_000L, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
+                String.class, null, 1_000L, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false).run();
         final long elapsed = System.currentTimeMillis() - started;
 
         assertTrue(elapsed < 15_000, "a backlogged consumer must hand its thread back; ran for " + elapsed + "ms");
@@ -374,7 +375,7 @@ class MagazineConsumerTaskTest {
         try {
             final long started = System.currentTimeMillis();
             new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), hanging, new ObjectMapper(),
-                    String.class, null, 1_000L, executor, 300L, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
+                    String.class, null, 1_000L, executor, 300L, meters, new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false).run();
             final long elapsed = System.currentTimeMillis() - started;
 
             assertTrue(elapsed < 20_000, "the consumer must not wait out a hung handler; waited " + elapsed + "ms");
@@ -419,7 +420,7 @@ class MagazineConsumerTaskTest {
 
         try {
             new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), hanging, new ObjectMapper(),
-                    String.class, null, 1_000L, executor, 300L, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
+                    String.class, null, 1_000L, executor, 300L, meters, new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false).run();
 
             verify(sidelineMagazine, atLeastOnce()).load(any(), any());
         } finally {
@@ -525,7 +526,7 @@ class MagazineConsumerTaskTest {
                 new ObjectMapper(), String.class,
                 BatchingConfig.builder().maxBatchSize(3).maxWaitTimeInSecs(1).build(),
                 Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS,
-                meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
+                meters, new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false).run();
 
         // The rejected batch is sidelined message by message; both accepted batches are deleted.
         verify(selfSidelining, times(3)).load(any(), any());
@@ -659,7 +660,7 @@ class MagazineConsumerTaskTest {
 
         new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 Integer.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
+                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false).run();
 
         assertTrue(handler.single.isEmpty(), "there is no message to hand to handle(M)");
         assertTrue(handler.batched.isEmpty(), "and no batch to hand to handle(List) either");
@@ -715,7 +716,7 @@ class MagazineConsumerTaskTest {
     @Test
     void testKeyBusyPausesTheQueueForEveryConsumer() {
         when(magazine.fire()).thenThrow(MagazineException.propagate(new AerospikeException(ResultCode.KEY_BUSY)));
-        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD);
 
         consumer(backoff).run();
         consumer(backoff).run();
@@ -727,7 +728,7 @@ class MagazineConsumerTaskTest {
     @Test
     void testNonTransientFailureDoesNotPause() {
         when(magazine.fire()).thenThrow(new MagazineException(ErrorCode.INTERNAL_ERROR, "boom", null));
-        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD);
 
         consumer(backoff).run();
         consumer(backoff).run();
@@ -739,7 +740,7 @@ class MagazineConsumerTaskTest {
     @Test
     void testAnIdleQueuePausesUntilWoken() {
         when(magazine.fire()).thenReturn(null);
-        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD);
 
         consumer(backoff).run();
         consumer(backoff).run();
@@ -753,7 +754,7 @@ class MagazineConsumerTaskTest {
     @Test
     void testActiveShardsEndTheIdlePause() {
         when(magazine.fire()).thenReturn(null);
-        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD);
         consumer(backoff).run();
 
         when(magazine.activeFireShardCount()).thenReturn(OptionalInt.of(0));
@@ -768,7 +769,7 @@ class MagazineConsumerTaskTest {
     @Test
     void testADeliveryDoesNotLeaveTheQueueIdle() {
         when(magazine.fire()).thenReturn(MagazineData.<String>builder().data("\"m\"").build(), (MagazineData<String>) null);
-        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD);
 
         consumer(backoff).run();
 
@@ -778,7 +779,7 @@ class MagazineConsumerTaskTest {
     @Test
     void testAFailedRunIsNotIdle() {
         when(magazine.fire()).thenThrow(new MagazineException(ErrorCode.INTERNAL_ERROR, "boom", null));
-        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build());
+        final PollBackoff backoff = new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD);
 
         consumer(backoff).run();
 
@@ -877,7 +878,7 @@ class MagazineConsumerTaskTest {
 
         new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, dead, 1), handler(false),
                 new ObjectMapper(), String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
+                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false).run();
 
         verify(dead, times(1)).load(eq(stored("msg1")), any());
         verify(sidelineMagazine, never()).load(any(), any());
@@ -888,7 +889,7 @@ class MagazineConsumerTaskTest {
                                                      final java.util.function.BooleanSupplier stopping) {
         return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS,
-                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()),
+                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD),
                 stopping);
     }
 
@@ -907,7 +908,7 @@ class MagazineConsumerTaskTest {
         return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 String.class, BatchingConfig.builder()
                 .maxBatchSize(maxBatchSize).maxWaitTimeInSecs(maxWaitSeconds).build(),
-                Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false);
+                Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false);
     }
 
     private MagazineConsumerTask<String> batchTask(final MessageHandler<String> handler,
@@ -916,13 +917,13 @@ class MagazineConsumerTaskTest {
         return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 String.class, BatchingConfig.builder()
                 .maxBatchSize(maxBatchSize).maxWaitTimeInSecs(maxWaitSeconds).build(), runBudgetMillis,
-                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false);
+                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false);
     }
 
     private MagazineConsumerTask<Integer> integerBatchTask(final MessageHandler<Integer> handler) {
         return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 Integer.class, BatchingConfig.builder().maxBatchSize(2).maxWaitTimeInSecs(1).build(),
-                Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false);
+                Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false);
     }
 
     private static MessageHandler<Integer> rejectingIntegerHandler() {
@@ -957,7 +958,7 @@ class MagazineConsumerTaskTest {
                                                           final Class<T> clazz) {
         return new MagazineConsumerTask<>(selfSidelining, new FailedMessageRouter(selfSidelining, null, 0), handler, new ObjectMapper(),
                 clazz, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false);
+                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false);
     }
 
     private void firesThen(final String message) {
@@ -975,7 +976,7 @@ class MagazineConsumerTaskTest {
     private MagazineConsumerTask<String> task(final MessageHandler<String> handler) {
         return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS,
-                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false);
+                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false);
     }
 
     /**

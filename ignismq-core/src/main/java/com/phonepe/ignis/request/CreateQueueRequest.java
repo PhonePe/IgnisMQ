@@ -20,6 +20,8 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.phonepe.ignis.common.Backpressure;
+import com.phonepe.ignis.common.Dedupe;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.common.TimeToLive;
 import com.phonepe.ignis.common.TimeUnit;
@@ -72,6 +74,11 @@ public class CreateQueueRequest {
     /** Null = no depth limit. */
     @Valid
     private final Backpressure backpressure;
+    /** Null = ids are not checked. */
+    @Valid
+    private final Dedupe dedupe;
+    @NotNull
+    private final DeliveryProfile deliveryProfile;
 
     @Builder
     @JsonCreator
@@ -87,7 +94,9 @@ public class CreateQueueRequest {
                               @JsonProperty("batchingConfig") final BatchingConfig batchingConfig,
                               @JsonProperty("queueType") final QueueType queueType,
                               @JsonProperty("maxAttempts") final Integer maxAttempts,
-                              @JsonProperty("backpressure") final Backpressure backpressure) {
+                              @JsonProperty("backpressure") final Backpressure backpressure,
+                              @JsonProperty("dedupe") final Dedupe dedupe,
+                              @JsonProperty("deliveryProfile") final DeliveryProfile deliveryProfile) {
         this.name = name;
         this.shards = Objects.nonNull(shards) ? shards : Constants.DEFAULT_SHARDS;
         this.messageExpiry = Objects.nonNull(messageExpiry) ? messageExpiry : getDefaultTimeToLive();
@@ -104,6 +113,8 @@ public class CreateQueueRequest {
                 ? handlerTimeoutInMins : Constants.DEFAULT_HANDLER_TIMEOUT_IN_MINS;
         this.batchingConfig = batchingConfig;
         this.backpressure = backpressure;
+        this.dedupe = dedupe;
+        this.deliveryProfile = DeliveryProfile.orDefault(deliveryProfile);
     }
 
     public TimeToLive getDefaultTimeToLive() {
@@ -117,7 +128,8 @@ public class CreateQueueRequest {
     @JsonIgnore
     public boolean isValid() {
         if (!messageExpiry.isValid() || maxAttempts < 1 && maxAttempts != Constants.UNLIMITED_ATTEMPTS
-                || Objects.nonNull(backpressure) && !backpressure.isValid()) {
+                || Objects.nonNull(backpressure) && !backpressure.isValid()
+                || Objects.nonNull(dedupe) && !dedupe.isValid()) {
             return false;
         }
         if (queueType == QueueType.PERSISTENT) {

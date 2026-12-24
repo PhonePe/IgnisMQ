@@ -22,6 +22,7 @@ import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.policy.QueryPolicy;
 import com.aerospike.client.query.Statement;
 import com.phonepe.ignis.common.Backpressure;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.RegistryConfig;
@@ -282,6 +283,22 @@ class AerospikeQueueServiceTest extends AerospikeTestBase {
 
         service.store("NO_BP_Q", buildEntity(true), 1200);
         assertNull(service.get("NO_BP_Q").orElseThrow().getBackpressure());
+    }
+
+    @Test
+    void dedupeWindowAndDeliveryProfileRoundTripAndLegacyRecordsHaveNeither() {
+        final QueueEntity entity = buildEntity(true);
+        entity.setDedupeWindow(3_600);
+        entity.setDeliveryProfile(DeliveryProfile.LOW_LATENCY);
+        service.store("SETTINGS_Q", entity, 1200);
+        assertEquals(3_600, service.get("SETTINGS_Q").orElseThrow().getDedupeWindow());
+        assertEquals(DeliveryProfile.LOW_LATENCY, service.get("SETTINGS_Q").orElseThrow().profile());
+
+        service.store("LEGACY_SETTINGS_Q", buildEntity(true), 1200);
+        aerospikeClient.put(null, registryKey("LEGACY_SETTINGS_Q"), Bin.asNull("dedupeWindow"),
+                Bin.asNull("deliveryProfile"));
+        assertEquals(0, service.get("LEGACY_SETTINGS_Q").orElseThrow().getDedupeWindow());
+        assertEquals(DeliveryProfile.STANDARD, service.get("LEGACY_SETTINGS_Q").orElseThrow().profile());
     }
 
     private static Key registryKey(final String queue) {

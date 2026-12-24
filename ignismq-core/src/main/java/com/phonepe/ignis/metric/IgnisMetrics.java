@@ -39,6 +39,7 @@ public final class IgnisMetrics {
     public static final String PUBLISH = "ignismq.publish";
     public static final String PUBLISH_REJECTED = "ignismq.publish.rejected";
     public static final String PUBLISH_DEPTH_WARN = "ignismq.publish.depth.warn";
+    public static final String PUBLISH_DUPLICATE = "ignismq.publish.duplicate";
     public static final String CONSUME = "ignismq.consume";
     /**
      * Terminal disposition of a delivered message: acked, sidelined or ignored.

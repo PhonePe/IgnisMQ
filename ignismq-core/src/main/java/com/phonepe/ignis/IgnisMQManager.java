@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.client.impl.AerospikeStoreClient;
 import com.phonepe.ignis.common.Backpressure;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.common.MagazineRegistry;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.common.QueueType;
@@ -138,7 +139,7 @@ public final class IgnisMQManager {
 
         this.taskInitializer = new TaskInitializer(curatorFramework, queueService, clientId, storage,
                 this.storageClient, farmId, metrics, schedulers.getControl(), this::lookupMagazines,
-                magazineConfig);
+                magazineConfig, effective.getSweeper());
         this.queueSweeper = new QueueSweeper(queueService,
                 new SweepTarget(clientId, farmId, storage, this.storageClient), metrics, this::lookupMagazines,
                 magazineConfig);
@@ -402,11 +403,14 @@ public final class IgnisMQManager {
         final QueueType queueType = queueRequest.getQueueType();
         final int queueExpiry = queueRequest.queueExpirySeconds();
         final int messageExpiry = queueRequest.getMessageExpiry().toSeconds();
+        final int dedupeWindow = Objects.isNull(queueRequest.getDedupe())
+                ? 0 : queueRequest.getDedupe().getWindow().toSeconds();
         IQueue<?> queue = createMagazine(
                 queueRequest.getName(), queueRequest.getShards(), messageExpiry,
                 queueType.metaDataTtl(queueExpiry),
                 queueRequest.getConcurrency(), queueRequest.getMessageHandlerType(), queueRequest.getShovelConfig(),
-                queueRequest.getBatchingConfig(), sweepDuration, handlerTimeout, queueRequest.getMaxAttempts()
+                queueRequest.getBatchingConfig(), sweepDuration, handlerTimeout, queueRequest.getMaxAttempts(),
+                queueRequest.getDeliveryProfile(), dedupeWindow
         );
 
         //Storing the queue details
@@ -419,6 +423,8 @@ public final class IgnisMQManager {
                         .queueType(queueType)
                         .maxAttempts(queueRequest.getMaxAttempts())
                         .backpressure(queueRequest.getBackpressure())
+                        .dedupeWindow(dedupeWindow)
+                        .deliveryProfile(queueRequest.getDeliveryProfile())
                         .concurrency(queueRequest.getConcurrency())
                         .shovelConcurrency(Objects.nonNull(queueRequest.getShovelConfig())
                                 ? queueRequest.getShovelConfig().getConcurrency() : -1)
@@ -483,7 +489,7 @@ public final class IgnisMQManager {
                 entity.getHandlerTimeout() > 0
                         ? entity.getHandlerTimeout()
                         : Constants.DEFAULT_HANDLER_TIMEOUT_IN_MINS * 60 * 1000L,
-                entity.getMaxAttempts());
+                entity.getMaxAttempts(), entity.profile(), entity.getDedupeWindow());
     }
 
     private static IgnisMetrics buildMetrics(final MeterRegistry meterRegistry, final IgnisMQSettings settings) {
@@ -520,7 +526,9 @@ public final class IgnisMQManager {
                                          final BatchingConfig batchingConfig,
                                          final long sweepDurationInMillis,
                                          final long handlerTimeoutInMillis,
-                                         final int maxAttempts) {
+                                         final int maxAttempts,
+                                         final DeliveryProfile deliveryProfile,
+                                         final int dedupeWindowSeconds) {
         if (!messageHandlers.containsKey(messageHandlerType)) {
             throw IgnisMQException.builder()
                     .errorCode(ErrorCode.INVALID_MESSAGE_HANDLER)
@@ -534,7 +542,7 @@ public final class IgnisMQManager {
                 shovelConfig, mapper, messageHandlers.get(messageHandlerType).getKey(),
                 batchingConfig, sweepDurationInMillis, handlerTimeoutInMillis, schedulers.getWorker(),
                 schedulers.getHandler(), meterRegistry, metrics, consumerConfig, magazineConfig, maxAttempts,
-                () -> queueDepthMetrics.stat(queueName)
+                () -> queueDepthMetrics.stat(queueName), deliveryProfile, dedupeWindowSeconds
         );
     }
 

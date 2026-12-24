@@ -18,6 +18,7 @@ package com.phonepe.ignis.storage;
 
 import com.aerospike.client.IAerospikeClient;
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.utils.Utils;
@@ -46,6 +47,7 @@ public final class MagazineStorageVisitor implements StorageVisitor<BaseMagazine
     private final MeterRegistry meterRegistry;
     private final long sweepDurationInMillis;
     private final MagazineConfig config;
+    private final DeliveryProfile profile;
 
     @Override
     public BaseMagazineStorage<String> visit(final AerospikeStorage storage) {
@@ -64,7 +66,7 @@ public final class MagazineStorageVisitor implements StorageVisitor<BaseMagazine
                                 // Creation-time only: Magazine persists the mode with a new magazine
                                 // and an existing one keeps its own, whatever is passed here.
                                 .metadataMode(config.getMetadataMode())
-                                .activeShardRefreshSeconds(config.getActiveShardRefreshSeconds())
+                                .activeShardRefreshSeconds(profile.getActiveShardRefreshSeconds())
                                 .activeShardRefreshJitterPercent(config.getActiveShardRefreshJitterPercent())
                                 // Delivery-time watermarking: checkpoints are written from Magazine's
                                 // own active-shard refresh, so every magazine ignisMQ builds records them.

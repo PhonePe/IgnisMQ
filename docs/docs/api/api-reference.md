@@ -13,7 +13,7 @@ The primary interface for interacting with a queue. Generic parameter `M` is the
 | Method | Signature | Description |
 |--------|-----------|-------------|
 | `publish` | `boolean publish(M message) throws JsonProcessingException` | Serializes the message to JSON and stores it with a generated id. Returns `true` on success. |
-| `publish` | `boolean publish(Message<M> message) throws JsonProcessingException` | Same, with an optional caller-supplied `id` (e.g. a business key, for idempotency) and `headers`. Throws `IgnisMQException(QUEUE_FULL)` when the queue has a [backpressure](#backpressure) limit and is at it; nothing is stored. |
+| `publish` | `boolean publish(Message<M> message) throws JsonProcessingException` | Same, with an optional caller-supplied `id` (e.g. a business key, for idempotency) and `headers`. Throws `IgnisMQException(QUEUE_FULL)` when the queue has a [backpressure](#backpressure) limit and is at it; nothing is stored. On a queue with [dedupe](#dedupe) the id is required (`INVALID_REQUEST` without one), and a repeated id returns `true` without storing. |
 | `getDeadMessageCount` | `long getDeadMessageCount()` | Messages that reached `maxAttempts`; `0` for a queue without a limit. |
 | `peekDeadMessages` | `List<Envelope<M>> peekDeadMessages(int limit) throws JsonProcessingException` | Up to `limit` dead messages with their id, attempt and last error, without removing them. |
 | `replayDeadMessages` | `int replayDeadMessages(int count)` | Moves up to `count` dead messages back to the queue with `attempt` reset to 0. Returns how many moved. |
@@ -319,9 +319,11 @@ Request object for creating a new queue via `IgnisMQManager.createQueue()`.
 | `concurrency` | `int` | — | `@Min(1) @Max(100)` | Number of consumer **tasks** scheduled on the shared worker pool. A target share of `workerThreads`, not dedicated threads. |
 | `messageHandlerType` | `String` | — | `@NotNull` | Key into the handler map registered via `initialiseMessageHandlers`. **Its JSON property is `messageHandler`, not `messageHandlerType`** — the builder and the wire name differ. |
 | `shovelConfig` | `ShovelConfig` | `null` | `@Valid`, optional | If provided, enables periodic shoveling. |
-| `sweepDurationInMins` | `int` | `20` | `@Min(5) @Max(300)` | **Age**, in minutes, beyond which a claimed message is treated as abandoned. **Not** the interval between sweeps - that is fixed at 15 minutes. |
+| `sweepDurationInMins` | `int` | `20` | `@Min(5) @Max(300)` | **Age**, in minutes, beyond which a claimed message is treated as abandoned. **Not** the interval between sweeps - that is `sweeper.periodMs` (15 minutes). |
 | `handlerTimeoutInMins` | `int` | `10` | `@Min(1) @Max(30)` | Bound on a single `MessageHandler` invocation. A handler that exceeds it is abandoned and its batch is sidelined with `reason=timeout`. |
 | `batchingConfig` | `BatchingConfig` | `null` | `@Valid`, optional | If `null`, single-message mode is used. If set, enables batch consumption. |
+| `dedupe` | `Dedupe` | `null` *(off)* | See [Dedupe](#dedupe) | Store each message id once within a window. |
+| `deliveryProfile` | `DeliveryProfile` | `STANDARD` | Fixed at creation | `LOW_LATENCY`, `STANDARD` or `BACKGROUND`; see [configuration](configuration.md#deliveryprofile). |
 | `backpressure` | `Backpressure` | `null` *(no limit)* | See [Backpressure](#backpressure) | Depth at which publish warns and then is refused with `QUEUE_FULL`. Can be changed later with `updateBackpressure`. |
 
 > [!IMPORTANT]
@@ -363,6 +365,41 @@ manager.updateBackpressure("order-events", null);   // remove the limit
 ```
 
 JSON: `"backpressure": {"maxDepth": 2000000, "warnAtPct": 70}`; `{}` takes both defaults.
+
+---
+
+## Dedupe
+
+```java
+@Value @Builder @Jacksonized
+public class Dedupe
+```
+
+Optional per-queue publish dedupe on the message id. **Off unless set.**
+
+| Field | Type | Default | Constraints | Description |
+|-------|------|---------|-------------|-------------|
+| `window` | `TimeToLive` | 1 day | Finite and valid | How long a published id is remembered, whether or not its message was consumed. |
+
+- A publish must carry an id (`Message.builder().id(...)`); `publish(M)` is refused with `INVALID_REQUEST`.
+- A repeated id within the window returns `true`, stores nothing, counts `ignismq.publish.duplicate`
+  and logs at INFO. This matches SQS FIFO, Azure Service Bus, Kafka and Pulsar: the usual
+  duplicate is a publisher retrying after a timeout, and it should see success.
+- **Best effort, never lossy.** Publish checks a marker record (set `<farmId>_<clientId>_ignis_dedupe`, key
+  `<queue>:<id>`), stores the message, then writes the marker: **one extra read and one extra write
+  per publish**. The marker is written only after the message is stored, so a failure can never
+  drop a message, but a duplicate can still get through when:
+    - two publishes of the same id run at the same time (both find no marker);
+    - the marker write fails, or the process dies, after the message was stored.
+
+  A marker and a message cannot be written atomically, so no scheme avoids both loss and
+  duplicates; ignisMQ chooses duplicates. Consumers must stay idempotent.
+- Only `publish` is deduped; shovel, replay and drain requeue are not.
+
+```java
+CreateQueueRequest.builder().name("payments").dedupe(Dedupe.builder().build())...   // 1-day window
+queue.publish(Message.<Payment>builder().id(payment.getId()).payload(payment).build());
+```
 
 ---
 
@@ -516,6 +553,8 @@ Persistent representation of a queue stored in Aerospike.
 | `handlerTimeout` | `long` | Bound on a single handler invocation, in ms. Absent on queues created before 2.0, which fall back to the default rather than to zero. |
 | `batchingConfig` | `BatchingConfig` | Batching configuration, or `null` for single-message mode. |
 | `backpressure` | `Backpressure` | Depth limit, or `null` for none (bins `bpMaxDepth`, `bpWarnPct`). |
+| `dedupeWindow` | `int` | Seconds a published id is remembered; `0` = no dedupe. |
+| `deliveryProfile` | `DeliveryProfile` | Read through `profile()`: absent on older queues, which are `STANDARD`. |
 
 ---
 
@@ -734,7 +773,6 @@ The constants that affect behaviour a caller can observe. `Constants.java` also 
 | `DEFAULT_SHARDS` | `8` | Default shards per queue. Was 32; lowered because every shard widens active-shard discovery. Existing queues keep their persisted count. |
 | `INITIAL_DELAY_IN_MS` | `1000` | Delay before the first consumer poll (1 second). Was 120000. |
 | `WATCHER_INITIAL_DELAY_IN_MS` | `60000` | Initial delay before the watcher starts (1 minute). |
-| `DELAY_PERIOD_IN_MS` | `1000` | Consumer polling interval (1 second). |
 | `SHOVEL_DELAY_IN_MS` | `10000` | Delay before **retrying a one-shot shovel that failed** (10 seconds). The delay before the first shovel run is `INITIAL_DELAY_IN_MS`. |
 | `DEFAULT_DURATION_DAY` | `2` | Default TTL duration in days. |
 | `MAX_ALLOWED_SHOVEL_TIME_INTERVAL_IN_SECONDS` | `86400` | Maximum shovel interval (24 hours). |

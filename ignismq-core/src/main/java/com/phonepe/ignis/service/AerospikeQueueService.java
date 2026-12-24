@@ -31,6 +31,7 @@ import com.github.benmanes.caffeine.cache.Expiry;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.github.rholder.retry.*;
 import com.phonepe.ignis.common.Backpressure;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.RegistryConfig;
@@ -73,6 +74,8 @@ public final class AerospikeQueueService implements QueueService {
     private static final String MAX_ATTEMPTS_BIN = "maxAttempts";
     private static final String MAX_DEPTH_BIN = "bpMaxDepth";
     private static final String WARN_AT_PCT_BIN = "bpWarnPct";
+    private static final String DEDUPE_WINDOW_BIN = "dedupeWindow";
+    private static final String DELIVERY_PROFILE_BIN = "deliveryProfile";
     private static final String SET_FORMAT = "%s_%s_ignis_queues";
     private static final String STATS_SET_FORMAT = "%s_%s_ignis_stats";
     private static final String STATS_KEY_PREFIX = "queue_depth_";
@@ -172,6 +175,8 @@ public final class AerospikeQueueService implements QueueService {
                 binList.add(new Bin(QUEUE_TYPE_BIN, entity.type().name()));
                 binList.add(new Bin(MAX_ATTEMPTS_BIN, entity.getMaxAttempts()));
                 binList.addAll(backpressureBins(entity.getBackpressure()));
+                binList.add(new Bin(DEDUPE_WINDOW_BIN, entity.getDedupeWindow()));
+                binList.add(new Bin(DELIVERY_PROFILE_BIN, entity.profile().name()));
                 if (Objects.nonNull(entity.getBatchingConfig())) {
                     binList.add(new Bin(MAX_BATCH_SIZE, entity.getBatchingConfig().getMaxBatchSize()));
                     binList.add(new Bin(MAX_WAIT_TIME, entity.getBatchingConfig().getMaxWaitTimeInSecs()));
@@ -507,7 +512,13 @@ public final class AerospikeQueueService implements QueueService {
                         ? backpressure(record.getLong(MAX_DEPTH_BIN), record.bins.containsKey(WARN_AT_PCT_BIN)
                                 ? record.getLong(WARN_AT_PCT_BIN) : Backpressure.DEFAULT_WARN_AT_PCT)
                         : null)
+                .dedupeWindow(record.getInt(DEDUPE_WINDOW_BIN))
+                .deliveryProfile(deliveryProfile(record.getString(DELIVERY_PROFILE_BIN)))
                 .build();
+    }
+
+    private static DeliveryProfile deliveryProfile(final String stored) {
+        return Objects.isNull(stored) ? DeliveryProfile.STANDARD : DeliveryProfile.valueOf(stored);
     }
 
     private static QueueType queueType(final String stored) {

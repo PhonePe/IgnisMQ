@@ -146,6 +146,22 @@ public final class IgnisMQResource {
     }
 
     @POST
+    @Path("/queues/{name}/backpressure")
+    @RolesAllowed(OPERATE_ROLE)
+    public ActionResult setBackpressure(@PathParam("name") final String name,
+                                        @QueryParam("maxDepth") final Long maxDepth,
+                                        @QueryParam("warnAtPct") final Integer warnAtPct) {
+        return service.setBackpressure(name, maxDepth, warnAtPct);
+    }
+
+    @POST
+    @Path("/queues/{name}/backpressure/remove")
+    @RolesAllowed(OPERATE_ROLE)
+    public ActionResult removeBackpressure(@PathParam("name") final String name) {
+        return service.removeBackpressure(name);
+    }
+
+    @POST
     @Path("/queues/{name}/deactivate")
     @RolesAllowed(DEACTIVATE_ROLE)
     public ActionResult deactivate(@PathParam("name") final String name,

@@ -20,6 +20,7 @@ import com.aerospike.client.IAerospikeClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.client.impl.AerospikeStoreClient;
+import com.phonepe.ignis.common.Backpressure;
 import com.phonepe.ignis.common.MagazineRegistry;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.common.QueueType;
@@ -143,7 +144,8 @@ public final class IgnisMQManager {
                 magazineConfig);
         this.queueRefresher = new QueueRefresher(queueService, new ManagedQueues());
 
-        this.queueDepthMetrics = new QueueDepthMetrics(metrics, new QueueStatGuage(this::getAllQueues), queueService,
+        this.queueDepthMetrics = new QueueDepthMetrics(metrics, new QueueStatGuage(this::getAllQueues,
+                () -> queueService.getQueues(true)), queueService,
                 taskInitializer::isLeader, effective.getQueueDepthMetrics());
 
         scheduleWatcher();
@@ -297,6 +299,30 @@ public final class IgnisMQManager {
                 shovelConfig.getTimeIntervalInSecs());
     }
 
+    /**
+     * Sets or, with null, removes the queue's depth limit. Every instance applies it from the next
+     * depth snapshot (within {@code queueDepthMetrics.publishIntervalMs + readIntervalMs}).
+     *
+     * @throws IgnisMQException INVALID_REQUEST for an invalid limit; QUEUE_NOT_FOUND if the queue
+     *                          is not stored or inactive.
+     */
+    public void updateBackpressure(final String queueName, final Backpressure backpressure) {
+        if (Objects.nonNull(backpressure) && !backpressure.isValid()) {
+            throw IgnisMQException.builder()
+                    .errorCode(ErrorCode.INVALID_REQUEST)
+                    .message(ErrorMessage.BACKPRESSURE_VALIDATION_MESSAGE)
+                    .build();
+        }
+        final boolean active = queueService.get(queueName).map(QueueEntity::isActive).orElse(false);
+        if (!active) {
+            throw IgnisMQException.builder()
+                    .errorCode(ErrorCode.QUEUE_NOT_FOUND)
+                    .build();
+        }
+        queueService.updateBackpressure(queueName, backpressure);
+        log.info("Queue '{}' backpressure set to {}", queueName, backpressure);
+    }
+
     public void sweepQueue(final String queueName) {
         final QueueEntity queueEntity = queueService.get(queueName).orElse(null);
         if (Objects.isNull(queueEntity)) {
@@ -392,6 +418,7 @@ public final class IgnisMQManager {
                         .messageExpiry(messageExpiry)
                         .queueType(queueType)
                         .maxAttempts(queueRequest.getMaxAttempts())
+                        .backpressure(queueRequest.getBackpressure())
                         .concurrency(queueRequest.getConcurrency())
                         .shovelConcurrency(Objects.nonNull(queueRequest.getShovelConfig())
                                 ? queueRequest.getShovelConfig().getConcurrency() : -1)
@@ -506,7 +533,8 @@ public final class IgnisMQManager {
                 storageClient, storage, concurrency, messageHandlers.get(messageHandlerType).getValue(),
                 shovelConfig, mapper, messageHandlers.get(messageHandlerType).getKey(),
                 batchingConfig, sweepDurationInMillis, handlerTimeoutInMillis, schedulers.getWorker(),
-                schedulers.getHandler(), meterRegistry, metrics, consumerConfig, magazineConfig, maxAttempts
+                schedulers.getHandler(), meterRegistry, metrics, consumerConfig, magazineConfig, maxAttempts,
+                () -> queueDepthMetrics.stat(queueName)
         );
     }
 

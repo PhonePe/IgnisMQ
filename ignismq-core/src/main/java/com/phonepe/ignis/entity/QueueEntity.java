@@ -16,6 +16,7 @@
 
 package com.phonepe.ignis.entity;
 
+import com.phonepe.ignis.common.Backpressure;
 import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.config.BatchingConfig;
 import lombok.AllArgsConstructor;
@@ -52,6 +53,8 @@ public class QueueEntity {
     private QueueType queueType;
     /** 0 for queues stored before max attempts existed, which are unlimited. */
     private int maxAttempts;
+    /** Null = no depth limit. */
+    private Backpressure backpressure;
 
     /** Queues stored before queue types existed are ephemeral. */
     public QueueType type() {

@@ -20,6 +20,7 @@ import com.phonepe.ignis.IQueue;
 import com.phonepe.ignis.IgnisMQManager;
 import com.phonepe.ignis.IgnisMQSettings;
 import com.phonepe.ignis.MagazineQueue;
+import com.phonepe.ignis.common.Backpressure;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.ShardDepth;
 import com.phonepe.ignis.entity.QueueEntity;
@@ -457,6 +458,26 @@ class IgnisMQResourceTest {
         assertTrue(asOperator.target("/ignismq/v1/queues/" + ORDERS + "/dead/purge").queryParam("confirm", ORDERS)
                 .request().post(null, ActionResult.class).detail().contains("2"));
         verify(queue, times(1)).purgeDeadMessages();
+    }
+
+    @Test
+    void backpressureIsSetWithDefaultsValidatedAndRemovedByAnOperator() {
+        final ActionResult set = asOperator.target("/ignismq/v1/queues/" + ORDERS + "/backpressure")
+                .queryParam("maxDepth", 500).request().post(null, ActionResult.class);
+        assertEquals("cluster", set.scope());
+        verify(manager).updateBackpressure(ORDERS, Backpressure.builder().maxDepth(500).warnAtPct(70).build());
+
+        doThrow(IgnisMQException.builder().errorCode(ErrorCode.INVALID_REQUEST).build())
+                .when(manager).updateBackpressure(ORDERS, Backpressure.builder().warnAtPct(100).build());
+        assertEquals(400, asOperator.target("/ignismq/v1/queues/" + ORDERS + "/backpressure")
+                .queryParam("warnAtPct", 100).request().post(null).getStatus());
+        assertEquals(403, readOnly.target("/ignismq/v1/queues/" + ORDERS + "/backpressure")
+                .request().post(null).getStatus());
+
+        asOperator.target("/ignismq/v1/queues/" + ORDERS + "/backpressure/remove").request()
+                .post(null, ActionResult.class);
+        verify(manager).updateBackpressure(ORDERS, null);
+        verify(manager, times(3)).updateBackpressure(anyString(), any());
     }
 
     @Test

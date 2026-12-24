@@ -357,6 +357,25 @@ Over HTTP (Dropwizard bundle): `GET /ignismq/v1/queues/{name}/dead?limit=20` (ma
 `POST .../dead/purge?confirm={name}` (operator role).
 Dead messages expire after `messageExpiry`, counted from when they died.
 
+### Backpressure
+
+Off by default. Give a queue a depth limit so a stuck consumer cannot fill the namespace:
+
+```java
+CreateQueueRequest.builder()
+        .name("order-events")
+        .backpressure(Backpressure.builder().maxDepth(2_000_000).build())  // default 10M; warn at 70%
+        ...
+```
+
+From 70% of `maxDepth` publishes succeed but are counted and logged as a warning; at `maxDepth`
+(pending + sidelined + dead) `publish` throws `IgnisMQException` with `QUEUE_FULL` and stores
+nothing, so publishers should retry later. The depth comes from the leader's periodic snapshot, so
+the limit is soft (about 80 s stale) and costs no storage read on publish. Change or remove it on a
+live queue with `manager.updateBackpressure(name, backpressure | null)`, or over HTTP:
+`POST /ignismq/v1/queues/{name}/backpressure?maxDepth=..&warnAtPct=..` and
+`POST .../backpressure/remove` (operator role).
+
 ### Reading message metadata
 
 To see the id, attempt count, publish time, headers or last error, override the envelope methods.

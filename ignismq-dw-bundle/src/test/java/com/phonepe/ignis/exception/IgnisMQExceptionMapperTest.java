@@ -50,6 +50,7 @@ class IgnisMQExceptionMapperTest {
         expected.put(ErrorCode.INVALID_REQUEST, 400);
         expected.put(ErrorCode.INVALID_SHOVEL_TIME_INTERVAL, 400);
         expected.put(ErrorCode.INVALID_MESSAGE_HANDLER, 400);
+        expected.put(ErrorCode.QUEUE_FULL, 429);
         expected.put(ErrorCode.NOT_IMPLEMENTED, 501);
         expected.put(ErrorCode.AEROSPIKE_ERROR, 503);
         expected.put(ErrorCode.INTERNAL_ERROR, 500);

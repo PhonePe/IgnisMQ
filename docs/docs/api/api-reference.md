@@ -13,7 +13,7 @@ The primary interface for interacting with a queue. Generic parameter `M` is the
 | Method | Signature | Description |
 |--------|-----------|-------------|
 | `publish` | `boolean publish(M message) throws JsonProcessingException` | Serializes the message to JSON and stores it with a generated id. Returns `true` on success. |
-| `publish` | `boolean publish(Message<M> message) throws JsonProcessingException` | Same, with an optional caller-supplied `id` (e.g. a business key, for idempotency) and `headers`. |
+| `publish` | `boolean publish(Message<M> message) throws JsonProcessingException` | Same, with an optional caller-supplied `id` (e.g. a business key, for idempotency) and `headers`. Throws `IgnisMQException(QUEUE_FULL)` when the queue has a [backpressure](#backpressure) limit and is at it; nothing is stored. |
 | `getDeadMessageCount` | `long getDeadMessageCount()` | Messages that reached `maxAttempts`; `0` for a queue without a limit. |
 | `peekDeadMessages` | `List<Envelope<M>> peekDeadMessages(int limit) throws JsonProcessingException` | Up to `limit` dead messages with their id, attempt and last error, without removing them. |
 | `replayDeadMessages` | `int replayDeadMessages(int count)` | Moves up to `count` dead messages back to the queue with `attempt` reset to 0. Returns how many moved. |
@@ -207,6 +207,18 @@ Schedules periodic shoveling for the queue using the interval and concurrency de
 
 ---
 
+#### updateBackpressure
+
+```java
+void updateBackpressure(String queueName, Backpressure backpressure)
+```
+
+Sets the queue's [depth limit](#backpressure), or removes it with `null`. Stored in the registry;
+every instance applies it with the next depth snapshot (within about 80 s by default).
+Throws `INVALID_REQUEST` for an out-of-range limit and `QUEUE_NOT_FOUND` for a missing or inactive queue.
+
+---
+
 #### sweepQueue
 
 ```java
@@ -310,9 +322,47 @@ Request object for creating a new queue via `IgnisMQManager.createQueue()`.
 | `sweepDurationInMins` | `int` | `20` | `@Min(5) @Max(300)` | **Age**, in minutes, beyond which a claimed message is treated as abandoned. **Not** the interval between sweeps - that is fixed at 15 minutes. |
 | `handlerTimeoutInMins` | `int` | `10` | `@Min(1) @Max(30)` | Bound on a single `MessageHandler` invocation. A handler that exceeds it is abandoned and its batch is sidelined with `reason=timeout`. |
 | `batchingConfig` | `BatchingConfig` | `null` | `@Valid`, optional | If `null`, single-message mode is used. If set, enables batch consumption. |
+| `backpressure` | `Backpressure` | `null` *(no limit)* | See [Backpressure](#backpressure) | Depth at which publish warns and then is refused with `QUEUE_FULL`. Can be changed later with `updateBackpressure`. |
 
 > [!IMPORTANT]
 > Ephemeral queues require `queueExpiry >= messageExpiry`, both finite. Persistent queues must not set `queueExpiry` and may use `TimeToLive.never()` for `messageExpiry`. Finite durations must be within the allowed maximum (1 year).
+
+---
+
+## Backpressure
+
+```java
+@Value @Builder @Jacksonized
+public class Backpressure
+```
+
+Optional per-queue depth limit. **Off unless set**: a queue created without it, and every queue
+created before it existed, has no limit.
+
+| Field | Type | Default | Constraints | Description |
+|-------|------|---------|-------------|-------------|
+| `maxDepth` | `long` | `10,000,000` | `>= 1` | Publishes are refused with `QUEUE_FULL` at this depth. |
+| `warnAtPct` | `int` | `70` | `1..99` | From this share of `maxDepth`, publishes still succeed but are counted (`ignismq.publish.depth.warn`) and logged as a warning (at most once a minute per queue). |
+
+**Depth** is everything the queue still stores: pending + sidelined + dead.
+
+The check reads **no storage on publish**. The leader writes every queue's depth and limit into the
+shared depth snapshot (`queueDepthMetrics.publishIntervalMs`, default 60 s), and each instance
+checks its in-memory copy (`readIntervalMs`, default 20 s). It is therefore a **soft** limit: a
+queue can overshoot `maxDepth` by up to about 80 s of publishing, and a new or changed limit takes
+effect cluster-wide within the same window. A queue not yet in the snapshot is never refused.
+Only `publish` is checked; shovel, replay, drain requeue and sweeper moves are never refused.
+
+```java
+CreateQueueRequest.builder()
+        .name("order-events")
+        .backpressure(Backpressure.builder().maxDepth(2_000_000).build())   // warn at 70%
+        ...
+manager.updateBackpressure("order-events", Backpressure.builder().maxDepth(5_000_000).warnAtPct(80).build());
+manager.updateBackpressure("order-events", null);   // remove the limit
+```
+
+JSON: `"backpressure": {"maxDepth": 2000000, "warnAtPct": 70}`; `{}` takes both defaults.
 
 ---
 
@@ -465,6 +515,7 @@ Persistent representation of a queue stored in Aerospike.
 | `sweepDuration` | `long` | Age in ms beyond which a claimed message is treated as abandoned. Not an interval. |
 | `handlerTimeout` | `long` | Bound on a single handler invocation, in ms. Absent on queues created before 2.0, which fall back to the default rather than to zero. |
 | `batchingConfig` | `BatchingConfig` | Batching configuration, or `null` for single-message mode. |
+| `backpressure` | `Backpressure` | Depth limit, or `null` for none (bins `bpMaxDepth`, `bpWarnPct`). |
 
 ---
 
@@ -648,6 +699,7 @@ public enum ErrorCode
 | `INVALID_SHOVEL_TIME_INTERVAL` | Shovel interval is negative or exceeds 86,400 seconds. |
 | `INVALID_MESSAGE_HANDLER` | The specified message handler type is not registered. |
 | `INTERNAL_ERROR` | An unexpected internal error occurred. |
+| `QUEUE_FULL` | `publish` refused: the queue is at its [backpressure](#backpressure) `maxDepth`. Retry later. |
 
 ---
 
@@ -669,6 +721,7 @@ public class QueueStat
 | `unConsumed` | `long` | Unconsumed count (`published - consumed`). |
 | `sidelined` | `long` | Total sidelined count. |
 | `shovelled` | `long` | Total shovelled count. |
+| `backpressure` | `Backpressure` | The queue's limit as the leader last read it; `null` when none. `depth()` = unconsumed + sidelined + dead. |
 
 ---
 

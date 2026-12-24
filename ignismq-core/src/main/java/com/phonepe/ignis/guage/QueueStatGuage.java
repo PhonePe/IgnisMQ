@@ -18,8 +18,10 @@ package com.phonepe.ignis.guage;
 
 import com.phonepe.ignis.IQueue;
 import com.phonepe.ignis.MagazineQueue;
+import com.phonepe.ignis.common.Backpressure;
 import com.phonepe.ignis.common.QueueLag;
 import com.phonepe.ignis.common.QueueMetaData;
+import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.metric.QueueStat;
 import lombok.extern.slf4j.Slf4j;
 
@@ -35,14 +37,18 @@ import java.util.function.Supplier;
 @Slf4j
 public class QueueStatGuage implements Supplier<List<QueueStat>> {
     private final Supplier<Map<String, IQueue<?>>> localQueues;
+    private final Supplier<Map<String, QueueEntity>> registry;
 
     /**
      * @param localQueues the queues this process holds; reporting needs a live magazine handle, and
-     *                    the watcher already drops a queue deactivated elsewhere, so no registry
-     *                    query is needed
+     *                    the watcher already drops a queue deactivated elsewhere
+     * @param registry    active queues as stored, read once per snapshot so a changed backpressure
+     *                    limit reaches every instance with the next snapshot
      */
-    public QueueStatGuage(final Supplier<Map<String, IQueue<?>>> localQueues) {
+    public QueueStatGuage(final Supplier<Map<String, IQueue<?>>> localQueues,
+                          final Supplier<Map<String, QueueEntity>> registry) {
         this.localQueues = localQueues;
+        this.registry = registry;
     }
 
     /**
@@ -54,10 +60,12 @@ public class QueueStatGuage implements Supplier<List<QueueStat>> {
     @Override
     public List<QueueStat> get() {
         final Map<String, IQueue<?>> queues = localQueues.get();
+        final Map<String, QueueEntity> stored = registry.get();
         final List<QueueStat> stats = new ArrayList<>(queues.size());
         queues.forEach((name, queue) -> {
             try {
-                stats.add(toStat(name, queue));
+                final QueueEntity entity = stored.get(name);
+                stats.add(toStat(name, queue, Objects.isNull(entity) ? null : entity.getBackpressure()));
             } catch (Exception e) {
                 log.warn("Could not read depth of queue {}; leaving it out of this snapshot", name, e);
             }
@@ -68,7 +76,7 @@ public class QueueStatGuage implements Supplier<List<QueueStat>> {
         return stats;
     }
 
-    private static QueueStat toStat(final String name, final IQueue<?> queue) {
+    private static QueueStat toStat(final String name, final IQueue<?> queue, final Backpressure backpressure) {
         final QueueMetaData metaData = queue instanceof MagazineQueue<?> magazineQueue
                 ? magazineQueue.getMetaDataWithLag() : queue.getMetaData();
         final QueueLag lag = Objects.requireNonNullElse(metaData.getLag(), new QueueLag(null, null, null, null));
@@ -85,6 +93,7 @@ public class QueueStatGuage implements Supplier<List<QueueStat>> {
                 .unConsumed(Math.max(metaData.getPublished() - metaData.getConsumed(), 0L))
                 .sidelined(metaData.getSidelined())
                 .shovelled(metaData.getShovelled())
+                .backpressure(backpressure)
                 .build();
     }
 }

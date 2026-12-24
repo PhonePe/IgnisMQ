@@ -40,6 +40,7 @@ Defines all properties of a queue at creation time.
 | `sweepDurationInMins`| `int`            | `20`                 | `@Min(5)` `@Max(300)`       | **Age threshold, not an interval.** A message claimed longer ago than this is treated as abandoned. The sweep itself runs every 15 minutes. Capped at 12 hours. |
 | `handlerTimeoutInMins`| `int`           | `10`                 | `@Min(1)` `@Max(30)`        | How long a handler may run before its message is sidelined. Clamped to at most half of `sweepDuration`. |
 | `batchingConfig`     | `BatchingConfig` | `null` *(single-message mode)* | —                    | If set, enables batched delivery. See [BatchingConfig](#batchingconfig).                             |
+| `backpressure`       | `Backpressure`   | `null` *(no limit)*  | `maxDepth` &ge; 1 (default 10,000,000); `warnAtPct` 1–99 (default 70) | Publish warns from `warnAtPct`% of `maxDepth` and is refused with `QUEUE_FULL` at `maxDepth` (pending + sidelined + dead). Soft limit from the leader's depth snapshot (~80 s stale). Changeable later with `updateBackpressure`. See [Backpressure](api-reference.md#backpressure). |
 
 ## IgnisMQSettings
 

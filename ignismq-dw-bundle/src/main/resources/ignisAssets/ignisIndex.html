@@ -459,6 +459,16 @@
                         <button id="schedule-shovel" class="go" type="button" disabled>Schedule</button>
                     </div>
                     <div class="action">
+                        <div class="what"><b>Backpressure</b>
+                            <span class="tag cluster">cluster</span>
+                            <span>Publish warns from the warn % and is refused with <code>QUEUE_FULL</code> at the max
+                depth (pending + sidelined + dead). Every instance applies it with the next depth snapshot.</span></div>
+                        <input id="bp-max-depth" type="number" min="1" value="10000000" aria-label="Max depth">
+                        <input id="bp-warn-pct" type="number" min="1" max="99" value="70" aria-label="Warn at percent">
+                        <button id="set-backpressure" class="go" type="button" disabled>Set</button>
+                        <button id="remove-backpressure" class="go" type="button" disabled>Remove</button>
+                    </div>
+                    <div class="action">
                         <div class="what"><b>Sweep now</b>
                             <span class="tag cluster">cluster</span>
                             <span>Re-homes messages a consumer claimed and never finished. Runs synchronously and can take
@@ -839,6 +849,25 @@
       return seconds === null || seconds === undefined ? '-' : duration(seconds * 1000);
     }
 
+    /** Stored messages as a share of the max depth, as publish counts them. */
+    function depthShare(depth, backpressure) {
+      const stored = depth.unconsumed + depth.sidelined + depth.dead;
+      return `${Math.floor(stored * 100 / backpressure.maxDepth)}%`;
+    }
+
+    /** From the leader's snapshot, which is what publish acts on. */
+    function backpressureBanner(state, backpressure) {
+      if (state === 'FULL') {
+        return `<div class="banner warn"><strong>Publishing is refused</strong> with QUEUE_FULL: the queue is at its
+          max depth of ${num(backpressure.maxDepth)}. Consume, shovel or purge to make room, or raise the limit.</div>`;
+      }
+      if (state === 'WARN') {
+        return `<div class="banner warn"><strong>Near its limit</strong>: past ${backpressure.warnAtPct}% of the max
+          depth of ${num(backpressure.maxDepth)}. Publishing is refused at the max.</div>`;
+      }
+      return '';
+    }
+
     function renderOverview(detail) {
       const queue = detail.queue;
       const stats = detail.depth ? `<div class="stats">${[
@@ -849,6 +878,7 @@
         ['shovelled', detail.depth.shovelled],
         ['dead', detail.queue.maxAttempts > 0 ? detail.depth.dead : null],
         ['oldest waiting', lagText(detail.depth.lag && detail.depth.lag.pending)],
+        ['of max depth', queue.backpressure ? depthShare(detail.depth, queue.backpressure) : null],
         ['consumers here', detail.instance ? detail.instance.consumers : null]
       ].map(([label, value]) => `<div class="stat"><b class="num">${typeof value === 'string' ? esc(value)
         : num(value)}</b><span>${label}</span></div>`).join('')}</div>` : '';
@@ -857,6 +887,7 @@
         instance on its refresh pass; if this persists, this instance has no handler registered for
         <code>${esc(queue.messageHandlerType)}</code>. The configuration below is cluster state and is correct
         regardless.</div>`;
+      const pressure = detail.depth ? backpressureBanner(detail.depth.backpressure, queue.backpressure) : '';
       const cell = ([label, value]) => `<div><span>${label}</span><strong>${esc(value)}</strong></div>`;
       const persistent = queue.queueType === 'PERSISTENT';
       const config = [
@@ -866,6 +897,8 @@
         ['handler', queue.messageHandlerType],
         ['message expiry', queue.messageExpirySeconds < 0 ? 'never' : duration(queue.messageExpirySeconds * 1000)],
         ['max attempts', queue.maxAttempts < 0 ? 'unlimited' : queue.maxAttempts],
+        ['backpressure', queue.backpressure ? `max ${num(queue.backpressure.maxDepth)}, warn at `
+          + `${queue.backpressure.warnAtPct}%` : 'off'],
         ['created', new Date(queue.createdAt).toLocaleString()]
       ].map(cell).join('');
       const settings = [
@@ -881,7 +914,7 @@
       el('overview').innerHTML = `<h2>${esc(queue.name)}
           <span class="tag ${queue.active ? 'active' : 'inactive'}">${queue.active ? 'active' : 'inactive'}</span>
           <span class="tag cluster">cluster</span></h2>
-        <div class="body">${pending}${stats}${trends(detail)}</div>
+        <div class="body">${pending}${pressure}${stats}${trends(detail)}</div>
         <div class="kv">${config}</div>
         <details class="settings"><summary>All settings</summary><div class="kv">${settings}</div></details>
         <div class="cta"><button class="link" type="button" id="to-meters">View this queue's meters on this
@@ -998,6 +1031,9 @@
       gate('shovel', adopted, notHere, permissions.operate, 'ignismq_operate');
       gate('schedule-shovel', active, inactive, permissions.operate, 'ignismq_operate');
       gate('sweep', active, inactive, permissions.operate, 'ignismq_operate');
+      gate('set-backpressure', active, inactive, permissions.operate, 'ignismq_operate');
+      gate('remove-backpressure', active && detail.queue.backpressure, active ? 'This queue has no depth limit.'
+        : inactive, permissions.operate, 'ignismq_operate');
       gate('deactivate', active, inactive, permissions.deactivate, 'ignismq_deactivate');
       const limited = detail.queue.maxAttempts > 0;
       const deadReason = limited ? notHere : 'This queue has no attempt limit, so nothing goes dead.';
@@ -1006,7 +1042,7 @@
     }
 
     const ACTION_BUTTONS = ['add-consumers', 'stop-consumers', 'shovel', 'schedule-shovel', 'sweep', 'deactivate',
-      'replay-dead', 'purge-dead'];
+      'replay-dead', 'purge-dead', 'set-backpressure', 'remove-backpressure'];
     let running = false;
 
     /**
@@ -1073,6 +1109,13 @@
       `?concurrency=${count('shovel-now')}&intervalSeconds=${count('shovel-interval')}`,
       {working: 'Storing...', title: `Storing a repeating shovel on ${selected}`,
        detail: 'Every instance adopts it on its next refresh.'}));
+    el('set-backpressure').addEventListener('click', () => act('set-backpressure', 'backpressure',
+      `?maxDepth=${count('bp-max-depth')}&warnAtPct=${count('bp-warn-pct')}`,
+      {working: 'Storing...', title: `Setting backpressure on ${selected}`,
+       detail: 'Every instance applies it with the next depth snapshot.'}));
+    el('remove-backpressure').addEventListener('click', () => act('remove-backpressure', 'backpressure/remove', '',
+      {working: 'Removing...', title: `Removing backpressure from ${selected}`,
+       detail: 'Every instance stops refusing publishes with the next depth snapshot.'}));
     el('sweep').addEventListener('click', () => act('sweep', 'sweep', '',
       {working: 'Sweeping...', title: `Sweeping ${selected}`,
        detail: 'This runs synchronously on the server and can take a while on a large queue. Leave it to finish.'}));
@@ -1336,6 +1379,9 @@
       'ignismq.queue.sidelined.lag': 'Seconds the oldest sidelined message has waited since it was sidelined. Growing means the shovel is not running or keeps failing.',
       'ignismq.queue.dead.lag': 'Seconds the oldest dead message has been dead.',
       'ignismq.queue.expiry.headroom': 'Seconds until the oldest waiting message expires unconsumed (message expiry minus lag). Alert when it gets small. Absent when messages never expire.',
+      'ignismq.publish.rejected': 'Publishes refused with QUEUE_FULL because the queue was at its max depth (backpressure). The message was not stored; the publisher must retry later.',
+      'ignismq.publish.depth.warn': 'Publishes accepted while the queue was past its backpressure warn threshold. A steady rate means the queue is filling and will soon refuse publishes.',
+      'ignismq.queue.max.depth': 'The max depth (pending + sidelined + dead) at which publishing is refused. Present only for queues with backpressure; compare with the stored count.',
       'ignismq.shovel.failed': 'Messages the shovel could neither move back to the queue nor return to the sideline. They stay for the sweeper; a rising count means storage trouble.',
       'ignismq.queue.shovelled': 'Messages moved back out of the sideline into the main queue to be retried.',
       'ignismq.queue.consumers': 'How many consumers this process is running for the queue. Not a cluster total.',

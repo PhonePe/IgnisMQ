@@ -35,6 +35,7 @@ import com.phonepe.ignis.exception.ErrorCode;
 import com.phonepe.ignis.exception.IgnisMQException;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.metric.QueueMeters;
+import com.phonepe.ignis.metric.QueueStat;
 import com.phonepe.ignis.refresh.RefreshableQueue;
 import com.phonepe.ignis.request.ShovelConfig;
 import com.phonepe.ignis.scheduler.HandlerExecutor;
@@ -66,6 +67,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 import static com.phonepe.magazine.exception.ErrorCode.NOTHING_TO_FIRE;
@@ -95,6 +97,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
     private final BatchingConfig batchingConfig;
     private final QueueMeters meters;
     private final PollBackoff pollBackoff;
+    private final PublishGuard publishGuard;
 
     MagazineQueue(
             final String clientId,
@@ -119,8 +122,10 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
             final IgnisMetrics metrics,
             final ConsumerConfig consumerConfig,
             final MagazineConfig magazineConfig,
-            final int maxAttempts) {
+            final int maxAttempts,
+            final Supplier<QueueStat> depthSnapshot) {
         this.meters = new QueueMeters(metrics, queueName);
+        this.publishGuard = new PublishGuard(queueName, depthSnapshot, meters, System::currentTimeMillis);
         this.messageExpirySeconds = recordTtlInSeconds;
         this.pollBackoff = new PollBackoff(consumerConfig);
         this.messageHandler = messageHandler;
@@ -167,6 +172,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
 
     @Override
     public boolean publish(final Message<M> published) throws JsonProcessingException {
+        publishGuard.check();
         final M message = published.getPayload();
         log.debug("Publishing '{}' message in queue '{}'", message, magazine.getMagazineIdentifier());
         // Timed by hand rather than through Timer.recordCallable, which would force the checked

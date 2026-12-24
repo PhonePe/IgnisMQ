@@ -37,6 +37,8 @@ public final class IgnisMetrics {
 
     // --- message path ---------------------------------------------------------------------
     public static final String PUBLISH = "ignismq.publish";
+    public static final String PUBLISH_REJECTED = "ignismq.publish.rejected";
+    public static final String PUBLISH_DEPTH_WARN = "ignismq.publish.depth.warn";
     public static final String CONSUME = "ignismq.consume";
     /**
      * Terminal disposition of a delivered message: acked, sidelined or ignored.
@@ -67,6 +69,7 @@ public final class IgnisMetrics {
     public static final String QUEUE_SIDELINED_LAG = "ignismq.queue.sidelined.lag";
     public static final String QUEUE_DEAD_LAG = "ignismq.queue.dead.lag";
     public static final String QUEUE_EXPIRY_HEADROOM = "ignismq.queue.expiry.headroom";
+    public static final String QUEUE_MAX_DEPTH = "ignismq.queue.max.depth";
     public static final String QUEUE_CONSUMERS = "ignismq.queue.consumers";
 
     // --- control plane --------------------------------------------------------------------

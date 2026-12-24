@@ -19,6 +19,7 @@ package com.phonepe.ignis.request;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.phonepe.ignis.common.Backpressure;
 import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.common.TimeToLive;
 import com.phonepe.ignis.common.TimeUnit;
@@ -68,6 +69,9 @@ public class CreateQueueRequest {
     private final QueueType queueType;
     /** Failed deliveries before a message goes to the dead store; {@code -1} = unlimited. */
     private final int maxAttempts;
+    /** Null = no depth limit. */
+    @Valid
+    private final Backpressure backpressure;
 
     @Builder
     @JsonCreator
@@ -82,7 +86,8 @@ public class CreateQueueRequest {
                               @JsonProperty("handlerTimeoutInMins") final Integer handlerTimeoutInMins,
                               @JsonProperty("batchingConfig") final BatchingConfig batchingConfig,
                               @JsonProperty("queueType") final QueueType queueType,
-                              @JsonProperty("maxAttempts") final Integer maxAttempts) {
+                              @JsonProperty("maxAttempts") final Integer maxAttempts,
+                              @JsonProperty("backpressure") final Backpressure backpressure) {
         this.name = name;
         this.shards = Objects.nonNull(shards) ? shards : Constants.DEFAULT_SHARDS;
         this.messageExpiry = Objects.nonNull(messageExpiry) ? messageExpiry : getDefaultTimeToLive();
@@ -98,6 +103,7 @@ public class CreateQueueRequest {
         this.handlerTimeoutInMins = Objects.nonNull(handlerTimeoutInMins)
                 ? handlerTimeoutInMins : Constants.DEFAULT_HANDLER_TIMEOUT_IN_MINS;
         this.batchingConfig = batchingConfig;
+        this.backpressure = backpressure;
     }
 
     public TimeToLive getDefaultTimeToLive() {
@@ -110,7 +116,8 @@ public class CreateQueueRequest {
     @AssertTrue(message = ErrorMessage.QUEUE_EXPIRY_VALIDATION_MESSAGE)
     @JsonIgnore
     public boolean isValid() {
-        if (!messageExpiry.isValid() || maxAttempts < 1 && maxAttempts != Constants.UNLIMITED_ATTEMPTS) {
+        if (!messageExpiry.isValid() || maxAttempts < 1 && maxAttempts != Constants.UNLIMITED_ATTEMPTS
+                || Objects.nonNull(backpressure) && !backpressure.isValid()) {
             return false;
         }
         if (queueType == QueueType.PERSISTENT) {

@@ -9,6 +9,7 @@ Requires Magazine 2.2.0. Changes that need action:
 | API | Renamed on `IQueue`: `getUnconsumedCount` → `getPendingMessageCount`, `shovel(int)` → `shovelSidelinedMessages(int)`. New: `getSidelinedMessageCount`, dead-message methods |
 | Behaviour | **New queues get `maxAttempts = 5`**: after 5 failed deliveries a message goes to the dead store instead of being retried forever. Set `maxAttempts(-1)` for the old behaviour. Existing queues stay unlimited |
 | Console | Reading message payloads needs the new role `ignismq_read_messages` |
+| Behaviour | A queue with `backpressure` refuses `publish` at its max depth with `IgnisMQException(QUEUE_FULL)` (HTTP 429). Off unless configured; publishers of such queues must handle it |
 
 ## Upgrading to 2.0
 

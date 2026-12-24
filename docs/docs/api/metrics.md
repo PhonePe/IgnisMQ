@@ -47,7 +47,9 @@ IgnisMQ also passes its `MeterRegistry` to Magazine, so `magazine.*` meters appe
 
 | Meter | Type | Tags | Measures |
 |---|---|---|---|
-| `ignismq.publish` | Timer | `queue`, `outcome` | One `publish()` call: serialisation plus the storage write |
+| `ignismq.publish` | Timer | `queue`, `outcome` | One `publish()` call: serialisation plus the storage write. A publish refused by backpressure is not recorded here |
+| `ignismq.publish.rejected` | Counter | `queue` | Publishes refused with `QUEUE_FULL` (backpressure). Registered on first use. **Alert on this** |
+| `ignismq.publish.depth.warn` | Counter | `queue` | Publishes accepted while the queue was past its backpressure warn threshold. Registered on first use |
 | `ignismq.consume` | Timer | `queue` | **Processing one batch after it has been claimed.** See the scope note below |
 | `ignismq.messages` | Counter | `queue`, `outcome` | Terminal disposition per message: `acked`, `sidelined`, `ignored`, `requeued` (interrupted by a drain timeout on `stop()` and put back on the main queue), or `dead` (reached `maxAttempts`; **alert on this**) |
 | `ignismq.poll` | Counter | `queue`, `result` | Whether a poll returned work. A high `empty` rate means consumers are over-provisioned for the traffic. `busy` (registered on first use) is a poll that hit a transient storage failure (KEY_BUSY, timeout, retries exhausted) and paused the queue's polls for 1-3 s. Idle backoff (`consumer.idleMaxPauseMs`) lowers the `empty` rate on idle queues: skipped ticks are not polls |
@@ -105,7 +107,8 @@ so each queue appears once: aggregate with `max`, not `sum`, to ride over a lead
 | `ignismq.queue.lag` | Seconds the **oldest message currently waiting** has waited since it was published. Not the oldest message ever; absent when the queue is empty or its oldest messages predate envelopes |
 | `ignismq.queue.sidelined.lag` | Seconds the oldest sidelined message has waited since it was sidelined |
 | `ignismq.queue.dead.lag` | Seconds the oldest dead message has been dead |
-| `ignismq.queue.expiry.headroom` | `messageExpiry − lag`: seconds until the oldest waiting message expires unconsumed. Absent when messages never expire. A **lower bound**: a shovelled or requeued message keeps its publish time but gets a fresh expiry, so it may have more time left |
+| `ignismq.queue.expiry.headroom` | `messageExpiry − lag`: seconds until the oldest waiting message expires unconsumed. Absent when messages never expire |
+| `ignismq.queue.max.depth` | The backpressure `maxDepth`. Absent for queues without a limit. Compare with depth + sidelined + dead |
 | `ignismq.queue.consumers` | Consumers this process is running for the queue |
 
 !!! note "Deactivated queues stop reporting"

@@ -56,6 +56,8 @@ public final class QueueMeters {
     private static final String SHOVEL_MOVED = "shovel.moved";
     private static final String SHOVEL_FAILED = "shovel.failed";
     private static final String HANDLER_BATCH_SIZE = "handler.batch.size";
+    private static final String PUBLISH_REJECTED = "publish.rejected";
+    private static final String PUBLISH_DEPTH_WARN = "publish.depth.warn";
 
     /** Swapped for a discarding registry on {@link #close}, so late recordings register nothing. */
     private final AtomicReference<IgnisMetrics> metrics = new AtomicReference<>();
@@ -107,6 +109,14 @@ public final class QueueMeters {
                 ? timer(PUBLISH_FAILURE, IgnisMetrics.PUBLISH, IgnisMetrics.TAG_OUTCOME, IgnisMetrics.FAILURE)
                 : publishSuccess;
         timer.record(nanos, TimeUnit.NANOSECONDS);
+    }
+
+    public void publishRejected() {
+        counter(PUBLISH_REJECTED, IgnisMetrics.PUBLISH_REJECTED, null, null).increment();
+    }
+
+    public void publishDepthWarn() {
+        counter(PUBLISH_DEPTH_WARN, IgnisMetrics.PUBLISH_DEPTH_WARN, null, null).increment();
     }
 
     public void recordConsume(final Runnable consumption) {

@@ -20,6 +20,7 @@ import com.phonepe.ignis.IQueue;
 import com.phonepe.ignis.IgnisMQManager;
 import com.phonepe.ignis.IgnisMQSettings;
 import com.phonepe.ignis.MagazineQueue;
+import com.phonepe.ignis.common.Backpressure;
 import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.QueueType;
@@ -30,6 +31,7 @@ import com.phonepe.ignis.exception.IgnisMQException;
 import com.phonepe.ignis.exception.IgnisMQExceptionMapper;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.metric.QueueMeters;
+import com.phonepe.ignis.metric.QueueStat;
 import com.phonepe.ignis.request.ShovelConfig;
 import com.phonepe.ignis.resource.GrantRoleFilter;
 import com.phonepe.ignis.resource.IgnisMQResource;
@@ -224,6 +226,13 @@ public final class ConsoleDemoApplication extends Application<ConsoleDemoConfigu
             }
             return null;
         }).when(manager).deactivateQueue(anyString());
+        doAnswer(invocation -> {
+            stored.get(invocation.<String>getArgument(0)).setBackpressure(invocation.getArgument(1));
+            return null;
+        }).when(manager).updateBackpressure(anyString(), org.mockito.ArgumentMatchers.any());
+        // What the leader's snapshot would hold: depth, lag and the stored limit.
+        when(manager.getQueueStats()).thenAnswer(invocation -> simulated.values().stream()
+                .map(DemoQueue::stat).toList());
         return manager;
     }
 
@@ -239,6 +248,7 @@ public final class ConsoleDemoApplication extends Application<ConsoleDemoConfigu
                 .queueExpiry(persistent(name) ? -1 : name.startsWith("SEND_") ? 604_800 : 2_592_000)
                 .queueType(persistent(name) ? QueueType.PERSISTENT : QueueType.EPHEMERAL)
                 .maxAttempts(persistent(name) ? 5 : 0)
+                .backpressure(backpressure(name))
                 .sweepDuration(1_200_000L)
                 .handlerTimeout(600_000L)
                 .shovelConcurrency(name.equals(SERVED_HERE) ? 4 : -1)
@@ -249,6 +259,16 @@ public final class ConsoleDemoApplication extends Application<ConsoleDemoConfigu
             simulated.put(name, queue);
             local.put(name, queue.mock());
         }
+    }
+
+    /** order-events is past its warn threshold, ledger-postings is full, invoice-mailer has room. */
+    private static Backpressure backpressure(final String name) {
+        return switch (name) {
+            case SERVED_HERE -> Backpressure.builder().maxDepth(2_400).build();
+            case "ledger-postings" -> Backpressure.builder().maxDepth(20).warnAtPct(80).build();
+            case "invoice-mailer" -> Backpressure.builder().build();
+            default -> null;
+        };
     }
 
     /** A third of the queues, including the one served here, are persistent with an attempt limit. */
@@ -421,6 +441,16 @@ public final class ConsoleDemoApplication extends Application<ConsoleDemoConfigu
                     Envelope.<String>builder().id("ORD-2077").attempt(5)
                             .publishedAt(now - 7_200_000L).sidelinedAt(now - 1_200_000L).lastError("rejected")
                             .payload("{\"orderId\":\"ORD-2077\",\"amount\":12.00}").build());
+        }
+
+        QueueStat stat() {
+            final long dead = persistent(name) ? 2 : 0;
+            return QueueStat.builder().name(name).active(true).published(published.get()).consumed(consumed.get())
+                    .unConsumed(depth.get()).sidelined(sidelined.get()).shovelled(shovelled.get()).dead(dead)
+                    .lag(depth.get() > 0 ? 5L + depth.get() / 100 : null)
+                    .expiryHeadroom(depth.get() > 0 ? 172_800L - 5 - depth.get() / 100 : null)
+                    .backpressure(stored.get(name).getBackpressure())
+                    .build();
         }
 
         IQueue<?> mock() {

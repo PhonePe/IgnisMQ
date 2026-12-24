@@ -15,6 +15,8 @@
  */
 
 package com.phonepe.ignis.response;
+
+import com.phonepe.ignis.common.Backpressure;
 /**
  * One queue as storage describes it, plus whether this process is one of the instances serving it.
  * <p>
@@ -37,5 +39,6 @@ public record QueueSummary(String name,
                            Integer maxWaitTimeSeconds,
                            String messageHandlerType,
                            String queueType,
-                           int maxAttempts) {
+                           int maxAttempts,
+                           Backpressure backpressure) {
 }

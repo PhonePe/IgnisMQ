@@ -22,11 +22,13 @@ import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.phonepe.ignis.IQueue;
 import com.phonepe.ignis.IgnisMQManager;
 import com.phonepe.ignis.IgnisMQSettings;
+import com.phonepe.ignis.common.Backpressure;
 import com.phonepe.ignis.common.QueueLag;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.ShardDepth;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.metric.IgnisMetrics;
+import com.phonepe.ignis.metric.QueueStat;
 import com.phonepe.ignis.refresh.RefreshableQueue;
 import com.phonepe.ignis.request.ShovelConfig;
 import com.phonepe.ignis.response.ActionResult;
@@ -253,6 +255,32 @@ public final class IgnisMQService {
         return new ActionResult(name, "purge-dead", SCOPE_CLUSTER, "Deleted " + purged + " dead message(s).");
     }
 
+    /** Null {@code maxDepth} / {@code warnAtPct} take the defaults. */
+    public ActionResult setBackpressure(final String name, final Long maxDepth, final Integer warnAtPct) {
+        final Backpressure.BackpressureBuilder builder = Backpressure.builder();
+        if (Objects.nonNull(maxDepth)) {
+            builder.maxDepth(maxDepth);
+        }
+        if (Objects.nonNull(warnAtPct)) {
+            builder.warnAtPct(warnAtPct);
+        }
+        final Backpressure backpressure = builder.build();
+        requireStored(name);
+        manager.updateBackpressure(name, backpressure);
+        invalidate(name);
+        return new ActionResult(name, "backpressure", SCOPE_CLUSTER, "Publish warns from "
+                + backpressure.getWarnAtPct() + "% and is refused at a depth of " + backpressure.getMaxDepth()
+                + "; every instance applies it with the next depth snapshot.");
+    }
+
+    public ActionResult removeBackpressure(final String name) {
+        requireStored(name);
+        manager.updateBackpressure(name, null);
+        invalidate(name);
+        return new ActionResult(name, "remove-backpressure", SCOPE_CLUSTER,
+                "Removed the depth limit; every instance applies it with the next depth snapshot.");
+    }
+
     private QueueEntity requireStored(final String name) {
         return manager.getStoredQueue(name)
                 .orElseThrow(() -> new NotFoundException("No such queue: " + name));
@@ -278,21 +306,23 @@ public final class IgnisMQService {
         return Objects.isNull(depthCache) ? readDepth(name) : depthCache.get(name);
     }
 
-    /** From the leader's periodic snapshot: reading lag on request would cost a storage read per shard. */
-    private QueueLag snapshotLag(final String name) {
-        return manager.getQueueStats().stream()
-                .filter(stat -> stat.getName().equals(name))
-                .findFirst()
-                .map(stat -> new QueueLag(stat.getLag(), stat.getSidelinedLag(), stat.getDeadLag(),
-                        stat.getExpiryHeadroom()))
-                .orElse(null);
-    }
-
+    /**
+     * Lag and backpressure come from the leader's periodic snapshot: reading lag on request would
+     * cost a storage read per shard, and publish decides backpressure from the snapshot too.
+     */
     private QueueDepth readDepth(final String name) {
         final QueueMetaData metaData = localQueue(name).getMetaData();
+        final QueueStat stat = manager.getQueueStats().stream()
+                .filter(candidate -> candidate.getName().equals(name))
+                .findFirst()
+                .orElse(null);
+        final QueueLag lag = Objects.isNull(stat) ? null
+                : new QueueLag(stat.getLag(), stat.getSidelinedLag(), stat.getDeadLag(), stat.getExpiryHeadroom());
+        final Backpressure.State backpressure = Objects.isNull(stat) || Objects.isNull(stat.getBackpressure())
+                ? null : stat.getBackpressure().state(stat.depth());
         return new QueueDepth(metaData.getPublished(), metaData.getConsumed(),
                 Math.max(metaData.getPublished() - metaData.getConsumed(), 0L),
-                metaData.getSidelined(), metaData.getShovelled(), metaData.getDead(), snapshotLag(name));
+                metaData.getSidelined(), metaData.getShovelled(), metaData.getDead(), lag, backpressure);
     }
 
     private void invalidate(final String name) {
@@ -330,7 +360,8 @@ public final class IgnisMQService {
                 Objects.isNull(entity.getBatchingConfig()) ? null : entity.getBatchingConfig().getMaxBatchSize(),
                 Objects.isNull(entity.getBatchingConfig()) ? null : entity.getBatchingConfig().getMaxWaitTimeInSecs(),
                 entity.getMessageHandlerType(), entity.type().name(),
-                entity.hasDeadMagazine() ? entity.getMaxAttempts() : Constants.UNLIMITED_ATTEMPTS);
+                entity.hasDeadMagazine() ? entity.getMaxAttempts() : Constants.UNLIMITED_ATTEMPTS,
+                entity.getBackpressure());
     }
 
     private static Integer positiveOrNull(final int value) {

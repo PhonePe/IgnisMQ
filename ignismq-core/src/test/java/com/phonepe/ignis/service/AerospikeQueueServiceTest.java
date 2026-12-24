@@ -21,6 +21,7 @@ import com.aerospike.client.Key;
 import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.policy.QueryPolicy;
 import com.aerospike.client.query.Statement;
+import com.phonepe.ignis.common.Backpressure;
 import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.RegistryConfig;
@@ -32,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -261,6 +263,27 @@ class AerospikeQueueServiceTest extends AerospikeTestBase {
         assertFalse(service.get("LEGACY_LIMIT_Q").orElseThrow().hasDeadMagazine());
     }
 
+    @Test
+    void backpressureRoundTripsCanBeChangedAndRemovedAndLegacyRecordsHaveNone() {
+        final QueueEntity entity = buildEntity(true);
+        entity.setBackpressure(Backpressure.builder().maxDepth(1_000).warnAtPct(80).build());
+        service.store("BP_Q", entity, 1200);
+        assertEquals(1_000, service.get("BP_Q").orElseThrow().getBackpressure().getMaxDepth());
+        assertEquals(80, service.get("BP_Q").orElseThrow().getBackpressure().getWarnAtPct());
+
+        service.updateBackpressure("BP_Q", Backpressure.builder().maxDepth(5).build());
+        assertEquals(5, service.getQueues(true).get("BP_Q").getBackpressure().getMaxDepth(),
+                "a local update patches the cached listing");
+        assertEquals(70, service.get("BP_Q").orElseThrow().getBackpressure().getWarnAtPct());
+
+        service.updateBackpressure("BP_Q", null);
+        assertNull(service.get("BP_Q").orElseThrow().getBackpressure());
+        assertEquals(4, service.get("BP_Q").orElseThrow().getConcurrency(), "other bins are untouched");
+
+        service.store("NO_BP_Q", buildEntity(true), 1200);
+        assertNull(service.get("NO_BP_Q").orElseThrow().getBackpressure());
+    }
+
     private static Key registryKey(final String queue) {
         return new Key(AEROSPIKE_NAMESPACE, String.format("%s_%s_ignis_queues", FARM_ID, CLIENT_ID), queue);
     }
@@ -430,6 +453,18 @@ class AerospikeQueueServiceTest extends AerospikeTestBase {
     }
 
     @Test
+    void backpressureRoundTripsThroughTheSnapshot() {
+        final Backpressure limit = Backpressure.builder().maxDepth(500).warnAtPct(60).build();
+        service.storeQueueStats(List.of(QueueStat.builder().name("LIMITED").backpressure(limit).build(),
+                QueueStat.builder().name("UNLIMITED").build()), 60);
+
+        final Map<String, QueueStat> read = new HashMap<>();
+        service.getQueueStats().forEach(stat -> read.put(stat.getName(), stat));
+        assertEquals(limit, read.get("LIMITED").getBackpressure());
+        assertNull(read.get("UNLIMITED").getBackpressure());
+    }
+
+    @Test
     void snapshotsWrittenBeforeLagExistedStillRead() {
         aerospikeClient.put(null, new Key(AEROSPIKE_NAMESPACE, String.format("%s_%s_ignis_stats", FARM_ID, CLIENT_ID),
                         "queue_depth_0"),
@@ -439,6 +474,7 @@ class AerospikeQueueServiceTest extends AerospikeTestBase {
         assertEquals(6, stat.getUnConsumed());
         assertEquals(0, stat.getDead());
         assertNull(stat.getLag());
+        assertNull(stat.getBackpressure());
     }
 
     @Test

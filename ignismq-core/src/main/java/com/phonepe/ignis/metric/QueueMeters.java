@@ -54,6 +54,7 @@ public final class QueueMeters {
     private static final String POLL_BUSY = "poll.busy";
     private static final String HANDLER_TIMEOUTS = "handler.timeouts";
     private static final String SHOVEL_MOVED = "shovel.moved";
+    private static final String SHOVEL_FAILED = "shovel.failed";
     private static final String HANDLER_BATCH_SIZE = "handler.batch.size";
 
     /** Swapped for a discarding registry on {@link #close}, so late recordings register nothing. */
@@ -166,6 +167,10 @@ public final class QueueMeters {
 
     public void recordHandler(final long nanos, final String outcome) {
         resolve(handlerOutcomes, outcome, newHandlerOutcome, Timer.class).record(nanos, TimeUnit.NANOSECONDS);
+    }
+
+    public void shovelFailed() {
+        counter(SHOVEL_FAILED, IgnisMetrics.SHOVEL_FAILED, null, null).increment();
     }
 
     public void shovelMoved() {

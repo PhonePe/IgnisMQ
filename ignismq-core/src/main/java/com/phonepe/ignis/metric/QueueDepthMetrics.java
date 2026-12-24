@@ -40,7 +40,9 @@ import java.util.function.ToDoubleFunction;
 @Slf4j
 public final class QueueDepthMetrics {
     private static final List<String> GAUGES = List.of(IgnisMetrics.QUEUE_DEPTH, IgnisMetrics.QUEUE_PUBLISHED,
-            IgnisMetrics.QUEUE_CONSUMED, IgnisMetrics.QUEUE_SIDELINED, IgnisMetrics.QUEUE_SHOVELLED);
+            IgnisMetrics.QUEUE_CONSUMED, IgnisMetrics.QUEUE_SIDELINED, IgnisMetrics.QUEUE_SHOVELLED,
+            IgnisMetrics.QUEUE_DEAD, IgnisMetrics.QUEUE_LAG, IgnisMetrics.QUEUE_SIDELINED_LAG,
+            IgnisMetrics.QUEUE_DEAD_LAG, IgnisMetrics.QUEUE_EXPIRY_HEADROOM);
 
     private final IgnisMetrics metrics;
     private final Supplier<List<QueueStat>> compute;
@@ -134,12 +136,23 @@ public final class QueueDepthMetrics {
         gauge(IgnisMetrics.QUEUE_CONSUMED, tags, queueName, QueueStat::getConsumed);
         gauge(IgnisMetrics.QUEUE_SIDELINED, tags, queueName, QueueStat::getSidelined);
         gauge(IgnisMetrics.QUEUE_SHOVELLED, tags, queueName, QueueStat::getShovelled);
+        gauge(IgnisMetrics.QUEUE_DEAD, tags, queueName, QueueStat::getDead);
+        gauge(IgnisMetrics.QUEUE_LAG, tags, queueName, stat -> unknownAsNaN(stat.getLag()));
+        gauge(IgnisMetrics.QUEUE_SIDELINED_LAG, tags, queueName, stat -> unknownAsNaN(stat.getSidelinedLag()));
+        gauge(IgnisMetrics.QUEUE_DEAD_LAG, tags, queueName, stat -> unknownAsNaN(stat.getDeadLag()));
+        gauge(IgnisMetrics.QUEUE_EXPIRY_HEADROOM, tags, queueName,
+                stat -> unknownAsNaN(stat.getExpiryHeadroom()));
     }
 
     private void removeGauges(final String queueName) {
         gauged.remove(queueName);
         final Tags tags = Tags.of(IgnisMetrics.TAG_QUEUE, queueName);
         GAUGES.forEach(name -> metrics.remove(name, tags));
+    }
+
+    /** NaN is dropped by registries, so an empty store reports no lag rather than zero. */
+    private static double unknownAsNaN(final Long seconds) {
+        return Objects.isNull(seconds) ? Double.NaN : seconds;
     }
 
     private void gauge(final String name, final Tags tags, final String queueName,

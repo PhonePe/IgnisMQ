@@ -23,6 +23,7 @@ import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.common.Message;
 import com.phonepe.ignis.common.MessageHandler;
+import com.phonepe.ignis.common.QueueLag;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.ShardDepth;
 import com.phonepe.ignis.config.BatchingConfig;
@@ -55,16 +56,15 @@ import io.micrometer.core.instrument.MeterRegistry;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
-import lombok.val;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
@@ -81,6 +81,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
     private final Magazine<String> deadMagazine;
     private final FailedMessageRouter failedMessageRouter;
     private final MessageHandler<M> messageHandler;
+    private final int messageExpirySeconds;
     private final List<ScheduledTask> consumers = new ArrayList<>();
     private final List<ScheduledTask> sidelineConsumers = new ArrayList<>();
     private final IgnisSchedulerCommands scheduler;
@@ -120,6 +121,7 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
             final MagazineConfig magazineConfig,
             final int maxAttempts) {
         this.meters = new QueueMeters(metrics, queueName);
+        this.messageExpirySeconds = recordTtlInSeconds;
         this.pollBackoff = new PollBackoff(consumerConfig);
         this.messageHandler = messageHandler;
         this.mapper = mapper;
@@ -191,17 +193,12 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
 
     @Override
     public QueueMetaData getMetaData() {
-        val allShardsMetaData = magazine.getMetaData().values();
-        val allSidelineShardsMetaData = sidelineMagazine.getMetaData().values();
+        return metaData(false);
+    }
 
-        final long sidelineLoadPointer = Utils.getMagazineCount(allSidelineShardsMetaData, MetaData::getLoadPointer);
-        final long sidelineFirePointer = Utils.getMagazineCount(allSidelineShardsMetaData, MetaData::getFirePointer);
-        return QueueMetaData.builder()
-                .published(Utils.getMagazineCount(allShardsMetaData, MetaData::getLoadPointer))
-                .consumed(Utils.getMagazineCount(allShardsMetaData, MetaData::getFirePointer))
-                .sidelined(Math.max(sidelineLoadPointer - sidelineFirePointer, 0L))
-                .shovelled(sidelineFirePointer)
-                .build();
+    /** Also reads one head record per shard and store; for the leader's periodic depth snapshot only. */
+    public QueueMetaData getMetaDataWithLag() {
+        return metaData(true);
     }
 
     @Override
@@ -432,10 +429,63 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
         }
     }
 
+    private QueueMetaData metaData(final boolean withLag) {
+        final Map<String, MetaData> mainShards = magazine.getMetaData();
+        final Map<String, MetaData> sidelineShards = sidelineMagazine.getMetaData();
+        final Map<String, MetaData> deadShards = Objects.isNull(deadMagazine) ? Map.of() : deadMagazine.getMetaData();
+        return QueueMetaData.builder()
+                .published(Utils.getMagazineCount(mainShards.values(), MetaData::getLoadPointer))
+                .consumed(Utils.getMagazineCount(mainShards.values(), MetaData::getFirePointer))
+                .sidelined(pending(sidelineShards))
+                .shovelled(Utils.getMagazineCount(sidelineShards.values(), MetaData::getFirePointer))
+                .dead(pending(deadShards))
+                .lag(withLag ? lag(mainShards, sidelineShards, deadShards) : null)
+                .build();
+    }
+
+    private QueueLag lag(final Map<String, MetaData> mainShards,
+                         final Map<String, MetaData> sidelineShards,
+                         final Map<String, MetaData> deadShards) {
+        final long now = System.currentTimeMillis();
+        final Long pending = lagSeconds(magazine, mainShards, Envelope::getPublishedAt, now);
+        final Long sidelined = lagSeconds(sidelineMagazine, sidelineShards, Envelope::getSidelinedAt, now);
+        final Long dead = Objects.isNull(deadMagazine)
+                ? null : lagSeconds(deadMagazine, deadShards, Envelope::getSidelinedAt, now);
+        return new QueueLag(pending, sidelined, dead, expiryHeadroom(pending));
+    }
+
+    private Long expiryHeadroom(final Long pendingLag) {
+        return Objects.isNull(pendingLag) || messageExpirySeconds < 0 ? null : messageExpirySeconds - pendingLag;
+    }
+
+    /** Age of the oldest message at the head of any shard, measured from {@code since}. */
+    private static Long lagSeconds(final Magazine<String> store, final Map<String, MetaData> shards,
+                                   final Function<Envelope<String>, Long> since, final long now) {
+        final Map<Integer, Set<Long>> heads = new HashMap<>();
+        for (int shard = 0; shard < store.getShards(); shard++) {
+            final MetaData meta = shards.get(Utils.getShardId(shard));
+            if (Objects.nonNull(meta) && meta.getFirePointer() < meta.getLoadPointer()) {
+                heads.put(shard, Set.of(meta.getFirePointer() + 1));
+            }
+        }
+        if (heads.isEmpty()) {
+            return null;
+        }
+        return store.peek(heads).stream()
+                .map(head -> since.apply(EnvelopeAttributes.<String>toEnvelope(head.getAttributes(), null)))
+                .filter(Objects::nonNull)
+                .min(Long::compare)
+                .map(oldest -> Math.max(0L, (now - oldest) / 1000))
+                .orElse(null);
+    }
+
     private static long pending(final Magazine<String> magazine) {
-        final Collection<MetaData> shards = magazine.getMetaData().values();
-        return Math.max(0L, Utils.getMagazineCount(shards, MetaData::getLoadPointer)
-                - Utils.getMagazineCount(shards, MetaData::getFirePointer));
+        return pending(magazine.getMetaData());
+    }
+
+    private static long pending(final Map<String, MetaData> shards) {
+        return Math.max(0L, Utils.getMagazineCount(shards.values(), MetaData::getLoadPointer)
+                - Utils.getMagazineCount(shards.values(), MetaData::getFirePointer));
     }
 
     private void createShovel(int concurrency, boolean autoDelete, int timeIntervalInSecs) {

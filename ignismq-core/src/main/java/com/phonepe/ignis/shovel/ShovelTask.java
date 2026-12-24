@@ -71,6 +71,7 @@ public final class ShovelTask implements Runnable {
                             // sideline is the only one left. Leave it: it stays below the sideline
                             // fire pointer, which is exactly where the sideline sweep looks, and the
                             // transfer is retried from there.
+                            meters.shovelFailed();
                             log.error("Could not move message into the main magazine nor return it to "
                                             + "the sideline for queue '{}'. Leaving the source record "
                                             + "for the sweeper",

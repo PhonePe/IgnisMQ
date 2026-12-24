@@ -428,7 +428,9 @@ public final class ConsoleDemoApplication extends Application<ConsoleDemoConfigu
             when(queue.getShardDepths()).thenAnswer(invocation -> shardDepths());
             when(queue.getMetaData()).thenAnswer(invocation -> QueueMetaData.builder()
                     .published(published.get()).consumed(consumed.get())
-                    .sidelined(sidelined.get()).shovelled(shovelled.get()).build());
+                    .sidelined(sidelined.get()).shovelled(shovelled.get())
+                    .dead(persistent(name) ? 2 : 0)
+                    .build());
             when(queue.getNoOfConsumers()).thenAnswer(invocation -> consumers.get());
             when(queue.getNoOfShovelConsumers()).thenReturn(drifting ? 1 : 0);
             when(queue.getShovelConfig()).thenReturn(drifting

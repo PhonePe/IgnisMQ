@@ -62,6 +62,11 @@ public final class IgnisMetrics {
     public static final String QUEUE_CONSUMED = "ignismq.queue.consumed";
     public static final String QUEUE_SIDELINED = "ignismq.queue.sidelined";
     public static final String QUEUE_SHOVELLED = "ignismq.queue.shovelled";
+    public static final String QUEUE_DEAD = "ignismq.queue.dead";
+    public static final String QUEUE_LAG = "ignismq.queue.lag";
+    public static final String QUEUE_SIDELINED_LAG = "ignismq.queue.sidelined.lag";
+    public static final String QUEUE_DEAD_LAG = "ignismq.queue.dead.lag";
+    public static final String QUEUE_EXPIRY_HEADROOM = "ignismq.queue.expiry.headroom";
     public static final String QUEUE_CONSUMERS = "ignismq.queue.consumers";
 
     // --- control plane --------------------------------------------------------------------
@@ -70,6 +75,7 @@ public final class IgnisMetrics {
     public static final String SWEEP = "ignismq.sweep";
     public static final String SWEEP_REHOMED = "ignismq.sweep.rehomed";
     public static final String SHOVEL = "ignismq.shovel";
+    public static final String SHOVEL_FAILED = "ignismq.shovel.failed";
     public static final String SHOVEL_MOVED = "ignismq.shovel.moved";
     public static final String SIDELINE = "ignismq.sideline";
 

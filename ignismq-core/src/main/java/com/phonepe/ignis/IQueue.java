@@ -41,7 +41,7 @@ public sealed interface IQueue<M> permits MagazineQueue {
     /** Messages published and not yet consumed: published - consumed. */
     long getPendingMessageCount();
 
-    /** Published, consumed, sidelined and shovelled counts. */
+    /** Published, consumed, sidelined, shovelled and dead counts. Lag is not read here (null). */
     QueueMetaData getMetaData();
 
     /**

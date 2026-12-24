@@ -834,6 +834,11 @@
       }
     }
 
+    /** Lag is seconds the oldest waiting message has waited; absent means empty or unknown. */
+    function lagText(seconds) {
+      return seconds === null || seconds === undefined ? '-' : duration(seconds * 1000);
+    }
+
     function renderOverview(detail) {
       const queue = detail.queue;
       const stats = detail.depth ? `<div class="stats">${[
@@ -842,9 +847,11 @@
         ['consumed', detail.depth.consumed],
         ['sidelined', detail.depth.sidelined],
         ['shovelled', detail.depth.shovelled],
+        ['dead', detail.queue.maxAttempts > 0 ? detail.depth.dead : null],
+        ['oldest waiting', lagText(detail.depth.lag && detail.depth.lag.pending)],
         ['consumers here', detail.instance ? detail.instance.consumers : null]
-      ].map(([label, value]) => `<div class="stat"><b class="num">${num(value)}</b><span>${label}</span></div>`)
-        .join('')}</div>` : '';
+      ].map(([label, value]) => `<div class="stat"><b class="num">${typeof value === 'string' ? esc(value)
+        : num(value)}</b><span>${label}</span></div>`).join('')}</div>` : '';
       const pending = detail.depth ? '' : `<div class="banner warn">This instance has not adopted
         <strong>${esc(queue.name)}</strong> yet, so its depth cannot be read here. Queues are adopted by every
         instance on its refresh pass; if this persists, this instance has no handler registered for
@@ -1324,6 +1331,12 @@
       'ignismq.queue.published': 'The number of messages published to this queue, in total.',
       'ignismq.queue.consumed': 'The number of messages consumed from this queue, in total.',
       'ignismq.queue.sidelined': 'Messages sitting in the sideline right now, waiting to be retried or dropped.',
+      'ignismq.queue.dead': 'Messages that reached the attempt limit and wait in the dead store for an operator to replay or purge them. Alert when above 0.',
+      'ignismq.queue.lag': 'Seconds the oldest message currently waiting has waited since it was published - not the oldest message ever. Absent when the queue is empty. The best single sign of stuck consumers.',
+      'ignismq.queue.sidelined.lag': 'Seconds the oldest sidelined message has waited since it was sidelined. Growing means the shovel is not running or keeps failing.',
+      'ignismq.queue.dead.lag': 'Seconds the oldest dead message has been dead.',
+      'ignismq.queue.expiry.headroom': 'Seconds until the oldest waiting message expires unconsumed (message expiry minus lag). Alert when it gets small. Absent when messages never expire.',
+      'ignismq.shovel.failed': 'Messages the shovel could neither move back to the queue nor return to the sideline. They stay for the sweeper; a rising count means storage trouble.',
       'ignismq.queue.shovelled': 'Messages moved back out of the sideline into the main queue to be retried.',
       'ignismq.queue.consumers': 'How many consumers this process is running for the queue. Not a cluster total.',
       'ignismq.queue.create': 'How long creating a queue takes.',

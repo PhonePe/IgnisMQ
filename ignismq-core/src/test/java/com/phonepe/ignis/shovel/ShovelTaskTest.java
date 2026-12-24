@@ -16,13 +16,17 @@
 
 package com.phonepe.ignis.shovel;
 
+import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.metric.QueueMeters;
 import com.phonepe.magazine.Magazine;
 import com.phonepe.magazine.entity.MagazineData;
 import com.phonepe.magazine.exception.ErrorCode;
 import com.phonepe.magazine.exception.MagazineException;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -102,10 +106,13 @@ class ShovelTaskTest {
         when(magazine.load(eq("msg1"), any())).thenReturn(false);
         when(sidelineMagazine.reload(eq("msg1"), any())).thenReturn(false);
 
-        shovel(false).run();
+        final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        new ShovelTask(magazine, sidelineMagazine, false, null,
+                new QueueMeters(new IgnisMetrics(registry), "TEST_QUEUE")).run();
 
         verify(sidelineMagazine, times(1)).reload(eq("msg1"), any());
         verify(sidelineMagazine, never()).delete(any());
+        assertEquals(1.0, registry.get(IgnisMetrics.SHOVEL_FAILED).counter().count());
     }
 
     /**

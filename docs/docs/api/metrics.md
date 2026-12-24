@@ -101,6 +101,11 @@ so each queue appears once: aggregate with `max`, not `sum`, to ride over a lead
 | `ignismq.queue.consumed` | Lifetime messages consumed |
 | `ignismq.queue.sidelined` | Messages currently in the sideline queue |
 | `ignismq.queue.shovelled` | Messages moved back out of the sideline |
+| `ignismq.queue.dead` | Messages in the dead store (reached `maxAttempts`) |
+| `ignismq.queue.lag` | Seconds the **oldest message currently waiting** has waited since it was published. Not the oldest message ever; absent when the queue is empty or its oldest messages predate envelopes |
+| `ignismq.queue.sidelined.lag` | Seconds the oldest sidelined message has waited since it was sidelined |
+| `ignismq.queue.dead.lag` | Seconds the oldest dead message has been dead |
+| `ignismq.queue.expiry.headroom` | `messageExpiry − lag`: seconds until the oldest waiting message expires unconsumed. Absent when messages never expire. A **lower bound**: a shovelled or requeued message keeps its publish time but gets a fresh expiry, so it may have more time left |
 | `ignismq.queue.consumers` | Consumers this process is running for the queue |
 
 !!! note "Deactivated queues stop reporting"
@@ -117,6 +122,7 @@ so each queue appears once: aggregate with `max`, not `sum`, to ride over a lead
 | `ignismq.sweep` | Timer | `queue`, `magazine`, `outcome` | One sweep pass over one magazine. **Failures are timed too** — refusing immediately and dying half way through a scan are different faults with the same outcome tag |
 | `ignismq.sweep.rehomed` | Counter | `queue`, `magazine` | Abandoned messages moved to the sideline |
 | `ignismq.shovel` | Timer | `queue`, `outcome` | One shovel pass |
+| `ignismq.shovel.failed` | Counter | `queue` | Messages the shovel could neither move to the queue nor return to the sideline; left for the sweeper |
 | `ignismq.shovel.moved` | Counter | `queue` | Messages the shovel re-homed. Counts the re-append-to-sideline fallback too, so it is "moved somewhere safe", not strictly "moved to main" |
 
 ## Pools

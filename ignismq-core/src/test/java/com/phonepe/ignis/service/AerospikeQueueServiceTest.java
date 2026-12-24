@@ -417,6 +417,31 @@ class AerospikeQueueServiceTest extends AerospikeTestBase {
     }
 
     @Test
+    void lagAndDeadRoundTripAndUnknownLagStaysUnknown() {
+        service.storeQueueStats(List.of(QueueStat.builder().name("Q1").published(10).consumed(4)
+                .dead(3).lag(120L).sidelinedLag(null).deadLag(60L).expiryHeadroom(3_480L).build()), 60);
+
+        final QueueStat stat = service.getQueueStats().get(0);
+        assertEquals(3, stat.getDead());
+        assertEquals(120L, stat.getLag());
+        assertNull(stat.getSidelinedLag());
+        assertEquals(60L, stat.getDeadLag());
+        assertEquals(3_480L, stat.getExpiryHeadroom());
+    }
+
+    @Test
+    void snapshotsWrittenBeforeLagExistedStillRead() {
+        aerospikeClient.put(null, new Key(AEROSPIKE_NAMESPACE, String.format("%s_%s_ignis_stats", FARM_ID, CLIENT_ID),
+                        "queue_depth_0"),
+                new Bin("stats", Map.of("OLD_Q", List.of(10L, 4L, 2L, 1L))), new Bin("chunks", 1));
+
+        final QueueStat stat = service.getQueueStats().get(0);
+        assertEquals(6, stat.getUnConsumed());
+        assertEquals(0, stat.getDead());
+        assertNull(stat.getLag());
+    }
+
+    @Test
     void testQueueStatsRoundTripThroughOneRecord() {
         assertTrue(service.getQueueStats().isEmpty(), "no snapshot yet");
         service.store("Q1", buildEntity(true), 1200);

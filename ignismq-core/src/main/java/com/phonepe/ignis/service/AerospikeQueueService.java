@@ -49,6 +49,7 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public final class AerospikeQueueService implements QueueService {
     private static final int DO_NOT_UPDATE_TTL = -2;
+    private static final long UNKNOWN = -1L;
     private static final String ACTIVE_BIN = "active";
     private static final String MESSAGE_EXPIRY_BIN = "messageExpiry";
     private static final String SHARDS_BIN = "shards";
@@ -256,11 +257,14 @@ public final class AerospikeQueueService implements QueueService {
                 .sorted(Comparator.comparing(QueueStat::getName)).toList();
         final List<Map<String, List<Long>>> chunks = new ArrayList<>();
         for (int from = 0; from < stats.size() || chunks.isEmpty(); from += Constants.QUEUE_DEPTH_CHUNK_SIZE) {
-            // queue -> [published, consumed, sidelined, shovelled]; unconsumed is derived on read.
+            // queue -> [published, consumed, sidelined, shovelled, dead, lag, sidelinedLag, deadLag,
+            // expiryHeadroom]; unconsumed is derived on read, -1 stands for an unknown lag.
             final Map<String, List<Long>> chunk = new HashMap<>();
             stats.subList(from, Math.min(from + Constants.QUEUE_DEPTH_CHUNK_SIZE, stats.size()))
                     .forEach(stat -> chunk.put(stat.getName(), List.of(stat.getPublished(),
-                            stat.getConsumed(), stat.getSidelined(), stat.getShovelled())));
+                            stat.getConsumed(), stat.getSidelined(), stat.getShovelled(), stat.getDead(),
+                            orUnknown(stat.getLag()), orUnknown(stat.getSidelinedLag()),
+                            orUnknown(stat.getDeadLag()), orUnknown(stat.getExpiryHeadroom()))));
             chunks.add(chunk);
         }
         try {
@@ -398,7 +402,25 @@ public final class AerospikeQueueService implements QueueService {
                 .unConsumed(Math.max(values.get(0) - values.get(1), 0L))
                 .sidelined(values.get(2))
                 .shovelled(values.get(3))
+                .dead(valueAt(values, 4))
+                .lag(lagAt(values, 5))
+                .sidelinedLag(lagAt(values, 6))
+                .deadLag(lagAt(values, 7))
+                .expiryHeadroom(lagAt(values, 8))
                 .build()));
+    }
+
+    private static long orUnknown(final Long seconds) {
+        return Objects.isNull(seconds) ? UNKNOWN : seconds;
+    }
+
+    /** Snapshots written before these fields existed are shorter. */
+    private static long valueAt(final List<Long> values, final int index) {
+        return values.size() > index ? values.get(index) : 0L;
+    }
+
+    private static Long lagAt(final List<Long> values, final int index) {
+        return values.size() > index && values.get(index) != UNKNOWN ? values.get(index) : null;
     }
 
     private QueueEntity buildQueueEntity(final Record record) {

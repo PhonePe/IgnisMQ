@@ -22,6 +22,7 @@ import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.phonepe.ignis.IQueue;
 import com.phonepe.ignis.IgnisMQManager;
 import com.phonepe.ignis.IgnisMQSettings;
+import com.phonepe.ignis.common.QueueLag;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.ShardDepth;
 import com.phonepe.ignis.entity.QueueEntity;
@@ -277,11 +278,21 @@ public final class IgnisMQService {
         return Objects.isNull(depthCache) ? readDepth(name) : depthCache.get(name);
     }
 
+    /** From the leader's periodic snapshot: reading lag on request would cost a storage read per shard. */
+    private QueueLag snapshotLag(final String name) {
+        return manager.getQueueStats().stream()
+                .filter(stat -> stat.getName().equals(name))
+                .findFirst()
+                .map(stat -> new QueueLag(stat.getLag(), stat.getSidelinedLag(), stat.getDeadLag(),
+                        stat.getExpiryHeadroom()))
+                .orElse(null);
+    }
+
     private QueueDepth readDepth(final String name) {
         final QueueMetaData metaData = localQueue(name).getMetaData();
         return new QueueDepth(metaData.getPublished(), metaData.getConsumed(),
                 Math.max(metaData.getPublished() - metaData.getConsumed(), 0L),
-                metaData.getSidelined(), metaData.getShovelled());
+                metaData.getSidelined(), metaData.getShovelled(), metaData.getDead(), snapshotLag(name));
     }
 
     private void invalidate(final String name) {

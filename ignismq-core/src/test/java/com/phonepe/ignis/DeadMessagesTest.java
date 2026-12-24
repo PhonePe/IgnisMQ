@@ -19,6 +19,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.common.MessageHandler;
+import com.phonepe.ignis.common.QueueLag;
 import com.phonepe.ignis.request.CreateQueueRequest;
 import com.phonepe.ignis.service.AerospikeQueueService;
 import com.phonepe.ignis.util.AerospikeTestBase;
@@ -105,6 +106,11 @@ class DeadMessagesTest extends AerospikeTestBase {
         queue.publish("poison");
         awaitDead(queue, 1);
 
+        final QueueLag lag = ((MagazineQueue<String>) queue).getMetaDataWithLag().getLag();
+        Assertions.assertNotNull(lag.dead(), "a dead message has a dead lag");
+        Assertions.assertNull(lag.pending(), "nothing is waiting in the queue");
+        Assertions.assertNull(lag.expiryHeadroom());
+
         final List<Envelope<String>> dead = queue.peekDeadMessages(10);
         Assertions.assertEquals(1, dead.size());
         Assertions.assertEquals("poison", dead.get(0).getPayload());
@@ -133,6 +139,20 @@ class DeadMessagesTest extends AerospikeTestBase {
         Assertions.assertEquals(0, queue.replayDeadMessages(10));
         Assertions.assertEquals(1, queue.getDeadMessageCount(), "put back, not stranded as claimed");
         Assertions.assertEquals(1, queue.peekDeadMessages(10).size());
+    }
+
+    @Test
+    void lagIsHowLongTheOldestWaitingMessageHasWaited() throws Exception {
+        manager.createQueue(CreateQueueRequest.builder().name("LAG_Q").concurrency(0).messageHandlerType("h")
+                .build());
+        final IQueue<String> queue = manager.getQueue("LAG_Q");
+        Assertions.assertNull(((MagazineQueue<String>) queue).getMetaDataWithLag().getLag().pending(), "an empty queue has no lag");
+
+        queue.publish("waiting");
+        Thread.sleep(2_100);
+        final QueueLag lag = ((MagazineQueue<String>) queue).getMetaDataWithLag().getLag();
+        Assertions.assertTrue(lag.pending() >= 2, "lag was " + lag.pending());
+        Assertions.assertEquals(2 * 24 * 3600 - lag.pending(), lag.expiryHeadroom());
     }
 
     @Test

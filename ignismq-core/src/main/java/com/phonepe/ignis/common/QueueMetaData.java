@@ -33,4 +33,7 @@ public class QueueMetaData {
     private long consumed;
     private long sidelined;
     private long shovelled;
+    private long dead;
+    /** Only on the leader's depth snapshot; null otherwise. */
+    private QueueLag lag;
 }

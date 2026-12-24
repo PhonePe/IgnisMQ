@@ -19,7 +19,7 @@ The primary interface for interacting with a queue. Generic parameter `M` is the
 | `replayDeadMessages` | `int replayDeadMessages(int count)` | Moves up to `count` dead messages back to the queue with `attempt` reset to 0. Returns how many moved. |
 | `purgeDeadMessages` | `int purgeDeadMessages()` | Deletes every dead message. Returns how many. |
 | `getPendingMessageCount` | `long getPendingMessageCount()` | Returns `publishedCount - consumedCount`, floored at `0`. |
-| `getMetaData` | `QueueMetaData getMetaData()` | Returns a snapshot of published, consumed, sidelined, and shovelled counts. |
+| `getMetaData` | `QueueMetaData getMetaData()` | Published, consumed, sidelined, shovelled and dead counts. Pointer reads only; `lag` is not read here (null) — use the `ignismq.queue.*lag` gauges. |
 | `getShardDepths` | `List<ShardDepth> getShardDepths()` | The same published and consumed counts split by shard of the main magazine, ordered by shard index. Publishing picks a shard at random, so an even spread is expected; a shard far above the others is one whose consumers are behind. |
 | `shovelSidelinedMessages` | `void shovelSidelinedMessages(int concurrency)` | Triggers a one-shot shovel operation with auto-delete enabled. |
 
@@ -412,6 +412,8 @@ public class QueueMetaData
 | `consumed` | `long` | Total messages consumed. |
 | `sidelined` | `long` | Total messages sidelined. |
 | `shovelled` | `long` | Total messages shovelled back into the queue. |
+| `dead` | `long` | Messages in the dead store. |
+| `lag` | `QueueLag` | Only on the leader's periodic depth snapshot (null from `getMetaData()`). Seconds the oldest waiting message has waited: `pending` (since publish), `sidelined`, `dead` (since sidelined / died), and `expiryHeadroom` (`messageExpiry − pending`). Each is `null` when that store is empty or unknown. |
 
 ---
 

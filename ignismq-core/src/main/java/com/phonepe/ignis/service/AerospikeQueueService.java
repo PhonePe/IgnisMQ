@@ -52,6 +52,7 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public final class AerospikeQueueService implements QueueService {
     private static final int DO_NOT_UPDATE_TTL = -2;
+    private static final int INDEX_POLL_MS = 100;
     private static final long UNKNOWN = -1L;
     private static final String ACTIVE_BIN = "active";
     private static final String MESSAGE_EXPIRY_BIN = "messageExpiry";
@@ -238,6 +239,21 @@ public final class AerospikeQueueService implements QueueService {
             });
         } catch (Exception e) {
             log.error("Error updating concurrency in AS", e);
+            throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
+        } finally {
+            refreshCached(name);
+        }
+    }
+
+    @Override
+    public void updateShards(final String name, final int shards) {
+        try {
+            retryer.call(() -> {
+                client.put(updatePolicy(), new Key(namespace, setName, name), new Bin(SHARDS_BIN, shards));
+                return true;
+            });
+        } catch (Exception e) {
+            log.error("Error updating shards in AS", e);
             throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
         } finally {
             refreshCached(name);
@@ -541,7 +557,8 @@ public final class AerospikeQueueService implements QueueService {
 
     private void createIndex(final String indexName, final String bin, final IndexType indexType) {
         try {
-            client.createIndex(null, namespace, setName, indexName, bin, indexType).waitTillComplete();
+            // The client's default poll is 1 s, which every manager start would otherwise pay.
+            client.createIndex(null, namespace, setName, indexName, bin, indexType).waitTillComplete(INDEX_POLL_MS);
         } catch (AerospikeException e) {
             if (e.getResultCode() == 200) {
                 log.info("Ignoring index creation. Index seems to be already present");

@@ -18,11 +18,11 @@ package com.phonepe.ignis.resource;
 
 import com.phonepe.ignis.common.ShardDepth;
 import com.phonepe.ignis.response.ActionResult;
-import com.phonepe.ignis.response.DeadMessages;
 import com.phonepe.ignis.response.InstanceMetrics;
 import com.phonepe.ignis.response.InstanceView;
 import com.phonepe.ignis.response.Permissions;
 import com.phonepe.ignis.response.QueueDetail;
+import com.phonepe.ignis.response.QueueMessages;
 import com.phonepe.ignis.response.QueueSummary;
 import com.phonepe.ignis.service.IgnisMQService;
 import lombok.RequiredArgsConstructor;
@@ -48,6 +48,7 @@ public final class IgnisMQResource {
 
     public static final String OPERATE_ROLE = "ignismq_operate";
     public static final String DEACTIVATE_ROLE = "ignismq_deactivate";
+    /** Payloads may hold personal data, so reading them is granted separately from operating. */
     public static final String READ_MESSAGES_ROLE = "ignismq_read_messages";
 
     private final IgnisMQService service;
@@ -122,11 +123,28 @@ public final class IgnisMQResource {
     }
 
     @GET
-    @Path("/queues/{name}/dead")
+    @Path("/queues/{name}/messages")
     @RolesAllowed(READ_MESSAGES_ROLE)
-    public DeadMessages dead(@PathParam("name") final String name,
-                             @QueryParam("limit") @DefaultValue("20") final int limit) {
-        return service.dead(name, limit);
+    public QueueMessages messages(@PathParam("name") final String name,
+                                  @QueryParam("store") @DefaultValue(IgnisMQService.MAIN_STORE) final String store,
+                                  @QueryParam("limit") @DefaultValue("20") final int limit) {
+        return service.messages(name, store, limit);
+    }
+
+    @POST
+    @Path("/queues/{name}/sideline/purge")
+    @RolesAllowed(OPERATE_ROLE)
+    public ActionResult purgeSidelinedMessages(@PathParam("name") final String name,
+                                               @QueryParam("confirm") final String confirmation) {
+        return service.purgeSidelinedMessages(name, confirmation);
+    }
+
+    @POST
+    @Path("/queues/{name}/shards")
+    @RolesAllowed(OPERATE_ROLE)
+    public ActionResult increaseShards(@PathParam("name") final String name,
+                                       @QueryParam("count") final int count) {
+        return service.increaseShards(name, count);
     }
 
     @POST

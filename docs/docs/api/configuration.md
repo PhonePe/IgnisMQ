@@ -29,7 +29,7 @@ Defines all properties of a queue at creation time.
 | Field                | Type             | Default              | Constraints                  | Description                                                                                          |
 |----------------------|------------------|----------------------|------------------------------|------------------------------------------------------------------------------------------------------|
 | `name`               | `String`         | *(required)*         | `@NotBlank`                  | Unique queue name.                                                                                   |
-| `shards`             | `Integer`        | `8`                  | `@Min(1)` `@Max(512)`       | Shards the queue is partitioned into. Fixed once the queue exists.                                   |
+| `shards`             | `Integer`        | `8`                  | `@Min(1)` `@Max(512)`       | Shards the queue is partitioned into. Can be raised later (`increaseShards`), never lowered. |
 | `queueType`          | `QueueType`      | `EPHEMERAL`          | Fixed at creation            | `EPHEMERAL`: expires after `queueExpiry`. `PERSISTENT`: lives until deleted; must not set `queueExpiry`. |
 | `messageExpiry`      | `TimeToLive`     | 2 days               | &le; 1 year, or `TimeToLive.never()` (persistent only) | How long an unconsumed message is retained. A sidelined message gets a fresh expiry. |
 | `maxAttempts`        | `int`            | `5`                  | &ge; 1, or `-1` (unlimited)  | Failed deliveries (rejected, exception, timeout, abandoned by a crashed consumer) before a message moves to the dead store instead of the sideline. Fixed at creation; queues created before 2.2 are unlimited. |
@@ -329,7 +329,7 @@ manager.createQueue(request);
     `PERSISTENT` queue must not set `queueExpiry`. Violations fail at queue creation time.
 
 !!! tip "Choosing Shard Count"
-    The number of shards determines the maximum parallelism across your cluster. A good starting point is `number_of_instances * concurrency`. You can go higher but cannot change it after queue creation.
+    The number of shards determines the maximum parallelism across your cluster. A good starting point is `number_of_instances * concurrency`. After creation it can be raised with `increaseShards`, never lowered.
 
 !!! note "Batching Trade-offs"
     Batching increases throughput but adds latency equal to `maxWaitTimeInSecs` in the worst case. Use it when your handler benefits from processing multiple messages together (e.g., bulk database writes).

@@ -50,6 +50,9 @@ public sealed interface IQueue<M> permits MagazineQueue {
      */
     List<ShardDepth> getShardDepths();
 
+    /** Up to {@code limit} messages waiting in the queue, without claiming or removing them. */
+    List<Envelope<M>> peekMessages(int limit) throws JsonProcessingException;
+
     /** Messages waiting in the sideline to be shovelled back. */
     long getSidelinedMessageCount();
 
@@ -58,6 +61,12 @@ public sealed interface IQueue<M> permits MagazineQueue {
      * this instance; stops when the sideline is empty. Attempt counts are kept.
      */
     void shovelSidelinedMessages(final int concurrency);
+
+    /** Up to {@code limit} sidelined messages, without removing them. */
+    List<Envelope<M>> peekSidelinedMessages(int limit) throws JsonProcessingException;
+
+    /** Deletes every sidelined message. */
+    int purgeSidelinedMessages();
 
     /** Messages that reached the queue's attempt limit; 0 when the queue has none. */
     long getDeadMessageCount();

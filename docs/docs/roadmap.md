@@ -124,7 +124,7 @@ yours to change. Listed because a limit you cannot see is worse than one you can
 | Deduplication | Off | Publish-side suppression of identical payloads |
 | Active-shard cache size | 1024 entries | How many queues one process can hold before it re-reads shard information. See below |
 | Metadata TTL | 2 x queue expiry | How long a queue's bookkeeping outlives its messages |
-| Shard count after creation | Immutable | A changed `shards` value on an existing queue is ignored |
+| Shard count after creation | Raise only | `increaseShards`; other instances rebuild on their next refresh. Never decreased |
 
 Now configurable through `IgnisMQSettings.magazine` (`MagazineConfig`), defaults in brackets:
 active-shard refresh (8 s, +/- 50% jitter), fire history (on, 32 checkpoints), in-flight write wait

@@ -21,6 +21,7 @@ import com.phonepe.ignis.IgnisMQManager;
 import com.phonepe.ignis.IgnisMQSettings;
 import com.phonepe.ignis.MagazineQueue;
 import com.phonepe.ignis.common.Backpressure;
+import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.ShardDepth;
 import com.phonepe.ignis.entity.QueueEntity;
@@ -253,6 +254,7 @@ class IgnisMQResourceTest {
         assertFalse(permissions.authenticated(), "no SecurityContext was installed at all");
         assertFalse(permissions.operate());
         assertFalse(permissions.deactivate());
+        assertFalse(permissions.readMessages());
     }
 
     @Test
@@ -433,16 +435,13 @@ class IgnisMQResourceTest {
         verify(manager, never()).deactivateQueue(anyString());
     }
 
-    /** Payloads may hold personal data: neither operating nor an open read view may expose them. */
     @Test
-    void deadMessagesAreReadableOnlyWithTheirOwnRole() throws Exception {
+    void aPeekIsCappedAtOneHundredMessages() throws Exception {
         when(queue.getDeadMessageCount()).thenReturn(3L);
         doReturn(List.of()).when(queue).peekDeadMessages(100);
 
-        assertEquals(403, readOnly.target("/ignismq/v1/queues/" + ORDERS + "/dead").request().get().getStatus());
-        assertEquals(403, asOperator.target("/ignismq/v1/queues/" + ORDERS + "/dead").request().get().getStatus());
-        assertEquals(3L, asMessageReader.target("/ignismq/v1/queues/" + ORDERS + "/dead").queryParam("limit", 5000)
-                .request().get(DeadMessages.class).count());
+        assertEquals(3L, asMessageReader.target("/ignismq/v1/queues/" + ORDERS + "/messages")
+                .queryParam("store", "dead").queryParam("limit", 5000).request().get(QueueMessages.class).count());
         verify(queue).peekDeadMessages(100);
     }
 
@@ -478,6 +477,42 @@ class IgnisMQResourceTest {
                 .post(null, ActionResult.class);
         verify(manager).updateBackpressure(ORDERS, null);
         verify(manager, times(3)).updateBackpressure(anyString(), any());
+    }
+
+    /** Payloads may hold personal data: neither operating nor an open read view may expose them. */
+    @Test
+    void messagesAreReadableOnlyWithTheirOwnRole() throws Exception {
+        when(queue.getSidelinedMessageCount()).thenReturn(7L);
+        doReturn(List.of(Envelope.<String>builder().id("m-1").payload("secret").build()))
+                .when(queue).peekSidelinedMessages(20);
+
+        assertEquals(403, readOnly.target("/ignismq/v1/queues/" + ORDERS + "/messages").request().get().getStatus());
+        assertEquals(403, asOperator.target("/ignismq/v1/queues/" + ORDERS + "/messages").request().get().getStatus());
+        final QueueMessages page = asMessageReader.target("/ignismq/v1/queues/" + ORDERS + "/messages")
+                .queryParam("store", "sideline").request().get(QueueMessages.class);
+        assertEquals(7L, page.count());
+        assertEquals(1, page.messages().size());
+        assertEquals(400, asMessageReader.target("/ignismq/v1/queues/" + ORDERS + "/messages")
+                .queryParam("store", "other").request().get().getStatus());
+    }
+
+    @Test
+    void sidelinedMessagesArePurgedOnlyWithConfirmation() {
+        when(queue.purgeSidelinedMessages()).thenReturn(4);
+
+        assertEquals(400, asOperator.target("/ignismq/v1/queues/" + ORDERS + "/sideline/purge")
+                .request().post(null).getStatus());
+        assertTrue(asOperator.target("/ignismq/v1/queues/" + ORDERS + "/sideline/purge").queryParam("confirm", ORDERS)
+                .request().post(null, ActionResult.class).detail().contains("4"));
+    }
+
+    @Test
+    void shardsAreIncreasedByAnOperator() {
+        assertEquals("cluster", asOperator.target("/ignismq/v1/queues/" + ORDERS + "/shards").queryParam("count", 16)
+                .request().post(null, ActionResult.class).scope());
+        verify(manager).increaseShards(ORDERS, 16);
+        assertEquals(403, readOnly.target("/ignismq/v1/queues/" + ORDERS + "/shards").queryParam("count", 16)
+                .request().post(null).getStatus());
     }
 
     @Test

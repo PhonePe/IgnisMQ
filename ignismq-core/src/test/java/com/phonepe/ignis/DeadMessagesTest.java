@@ -17,6 +17,7 @@ package com.phonepe.ignis;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.common.QueueLag;
@@ -91,7 +92,8 @@ class DeadMessagesTest extends AerospikeTestBase {
             }
         }));
         manager.initialiseMessageHandlers(handlers);
-        manager.createQueue(CreateQueueRequest.builder().name("DLQ").concurrency(1).messageHandlerType("h")
+        manager.createQueue(CreateQueueRequest.builder().deliveryProfile(DeliveryProfile.LOW_LATENCY)
+                .name("DLQ").concurrency(1).messageHandlerType("h")
                 .maxAttempts(1).build());
     }
 
@@ -143,7 +145,8 @@ class DeadMessagesTest extends AerospikeTestBase {
 
     @Test
     void lagIsHowLongTheOldestWaitingMessageHasWaited() throws Exception {
-        manager.createQueue(CreateQueueRequest.builder().name("LAG_Q").concurrency(0).messageHandlerType("h")
+        manager.createQueue(CreateQueueRequest.builder().deliveryProfile(DeliveryProfile.LOW_LATENCY)
+                .name("LAG_Q").concurrency(0).messageHandlerType("h")
                 .build());
         final IQueue<String> queue = manager.getQueue("LAG_Q");
         Assertions.assertNull(((MagazineQueue<String>) queue).getMetaDataWithLag().getLag().pending(), "an empty queue has no lag");
@@ -153,6 +156,23 @@ class DeadMessagesTest extends AerospikeTestBase {
         final QueueLag lag = ((MagazineQueue<String>) queue).getMetaDataWithLag().getLag();
         Assertions.assertTrue(lag.pending() >= 2, "lag was " + lag.pending());
         Assertions.assertEquals(2 * 24 * 3600 - lag.pending(), lag.expiryHeadroom());
+    }
+
+    @Test
+    void waitingMessagesCanBePeekedWithoutClaimingThem() throws Exception {
+        manager.createQueue(CreateQueueRequest.builder().deliveryProfile(DeliveryProfile.LOW_LATENCY)
+                .name("PEEK_Q").concurrency(0).messageHandlerType("h")
+                .build());
+        final IQueue<String> queue = manager.getQueue("PEEK_Q");
+        queue.publish("first");
+        queue.publish("second");
+
+        Assertions.assertEquals(Set.of("first", "second"), queue.peekMessages(10).stream()
+                .map(Envelope::getPayload).collect(java.util.stream.Collectors.toSet()));
+        Assertions.assertEquals(1, queue.peekMessages(1).size());
+        Assertions.assertEquals(2, queue.getPendingMessageCount(), "peeking claims nothing");
+        Assertions.assertTrue(queue.peekSidelinedMessages(10).isEmpty());
+        Assertions.assertEquals(0, queue.purgeSidelinedMessages());
     }
 
     @Test

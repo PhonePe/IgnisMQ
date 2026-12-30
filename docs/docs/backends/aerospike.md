@@ -272,7 +272,7 @@ flowchart TD
 
 | Lever | Guidance |
 |-------|----------|
-| **Shards** | More shards = more parallelism, but every shard widens active-shard discovery. Range 1–512, default 8. Fixed once the queue exists. |
+| **Shards** | More shards = more parallelism, but every shard widens active-shard discovery. Range 1–512, default 8. Can be raised on a live queue (`increaseShards`), never lowered. |
 | **Message TTL** | Set `messageExpiry` to keep data clean and prevent unbounded growth. |
 | **Queue metadata TTL** | Automatically set to `queueExpiry * 2` for safety margin. |
 | **Sweep batch size** | Fixed at 1000 — balances memory usage vs. scan efficiency. |

@@ -46,10 +46,14 @@ import com.phonepe.ignis.scheduler.IgnisSchedulers;
 import com.phonepe.ignis.service.AerospikeQueueService;
 import com.phonepe.ignis.service.QueueService;
 import com.phonepe.ignis.storage.BaseStorage;
+import com.phonepe.ignis.storage.MagazineStorageVisitor;
 import com.phonepe.ignis.sweep.QueueSweeper;
 import com.phonepe.ignis.sweep.SweepTarget;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.utils.ErrorMessage;
+import com.phonepe.ignis.utils.Utils;
+import com.phonepe.magazine.Magazine;
+import com.phonepe.magazine.core.BaseMagazineStorage;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import lombok.Getter;
@@ -246,8 +250,7 @@ public final class IgnisMQManager {
         synchronized (lockFor(queueName)) {
             final MagazineQueue<?> queue = (MagazineQueue<?>) ignisMQMap.remove(queueName);
             if (Objects.nonNull(queue)) {
-                queue.stopConsumers(Constants.MAX_CONSUMERS_ALLOWED);
-                queue.stopShovelConsumers(Constants.MAX_CONSUMERS_ALLOWED);
+                queue.retire();
                 queueDepthMetrics.deregister(queueName);
 
                 final int removed = queue.closeMeters();
@@ -322,6 +325,31 @@ public final class IgnisMQManager {
         }
         queueService.updateBackpressure(queueName, backpressure);
         log.info("Queue '{}' backpressure set to {}", queueName, backpressure);
+    }
+
+    /**
+     * Raises the queue's shard count; it can never be lowered. Rebuilds the queue here at once;
+     * other instances rebuild on their next refresh and keep serving the old shards until then.
+     *
+     * @throws IgnisMQException INVALID_REQUEST unless {@code shards} is above the current count and
+     *                          at most {@link Constants#MAX_SHARDS}; QUEUE_NOT_FOUND if not active.
+     */
+    public void increaseShards(final String queueName, final int shards) {
+        final QueueEntity entity = queueService.get(queueName).filter(QueueEntity::isActive)
+                .orElseThrow(() -> IgnisMQException.builder().errorCode(ErrorCode.QUEUE_NOT_FOUND).build());
+        if (shards <= entity.getShards() || shards > Constants.MAX_SHARDS) {
+            throw IgnisMQException.builder()
+                    .errorCode(ErrorCode.INVALID_REQUEST)
+                    .message(String.format(ErrorMessage.SHARD_INCREASE_FORMAT, entity.getShards(),
+                            Constants.MAX_SHARDS))
+                    .build();
+        }
+        final int current = entity.getShards();
+        entity.setShards(shards);
+        raiseStoredShards(queueName, entity);
+        queueService.updateShards(queueName, shards);
+        rebuild(queueName, entity);
+        log.info("Queue '{}' shards increased from {} to {}", queueName, current, shards);
     }
 
     public void sweepQueue(final String queueName) {
@@ -468,6 +496,41 @@ public final class IgnisMQManager {
         }
     }
 
+    /**
+     * Raises Magazine's stored count for the queue's stores before the registry says so, so a
+     * refused increase (a one-shard queue that still holds messages) changes nothing anywhere.
+     */
+    private void raiseStoredShards(final String queueName, final QueueEntity entity) {
+        final BaseMagazineStorage<String> magazineStorage = storage.accept(new MagazineStorageVisitor(clientId,
+                entity.getMessageExpiry(), entity.metaDataTtl(), storageClient, entity.getShards(), farmId,
+                metrics.transientStorageRegistry(), entity.getSweepDuration(), magazineConfig, entity.profile()));
+        final List<String> stores = new ArrayList<>(List.of(queueName, Utils.getSidelineQueueName(queueName)));
+        if (entity.hasDeadMagazine()) {
+            stores.add(Utils.getDeadQueueName(queueName));
+        }
+        stores.forEach(store -> Magazine.<String>builder()
+                .baseMagazineStorage(magazineStorage)
+                .magazineIdentifier(store)
+                .build());
+    }
+
+    /**
+     * Retires the queue running here, if any, and starts one built from {@code entity}. Its
+     * messages stay in storage; consumers of the new queue pick them up.
+     */
+    private void rebuild(final String queueName, final QueueEntity entity) {
+        synchronized (lockFor(queueName)) {
+            final MagazineQueue<?> old = (MagazineQueue<?>) ignisMQMap.remove(queueName);
+            if (Objects.isNull(old)) {
+                return;
+            }
+            old.retire();
+            old.closeMeters();
+            ignisMQMap.put(queueName, fromEntity(queueName, entity));
+            log.info("Queue '{}' rebuilt with {} shards", queueName, entity.getShards());
+        }
+    }
+
     private Object lockFor(final String queueName) {
         return queueLocks[Math.floorMod(queueName.hashCode(), queueLocks.length)];
     }
@@ -594,6 +657,11 @@ public final class IgnisMQManager {
         @Override
         public void deactivate(final String queueName) {
             deactivateQueue(queueName);
+        }
+
+        @Override
+        public void rebuild(final String queueName, final QueueEntity entity) {
+            IgnisMQManager.this.rebuild(queueName, entity);
         }
     }
 }

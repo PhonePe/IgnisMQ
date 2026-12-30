@@ -58,6 +58,9 @@ public final class MagazineStorageVisitor implements StorageVisitor<BaseMagazine
                         .metaSetName(Utils.getMagazineSet(clientId, Constants.AEROSPIKE_META_SET))
                         .namespace(storage.getNamespace())
                         .shards(shards)
+                        // The registry's count is the target: a higher one raises Magazine's
+                        // stored count; a lower one is ignored, as shards never decrease.
+                        .allowShardIncrease(true)
                         .recordTtl(recordTtlInSeconds)
                         .metaDataTtl(metaDataTtlInSeconds)
                         .retry(config.getRetry())

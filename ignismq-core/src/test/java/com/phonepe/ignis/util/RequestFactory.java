@@ -16,6 +16,7 @@
 
 package com.phonepe.ignis.util;
 
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.common.TimeToLive;
 import com.phonepe.ignis.common.TimeUnit;
 import com.phonepe.ignis.config.BatchingConfig;
@@ -46,6 +47,8 @@ public class RequestFactory {
                         .timeIntervalInSecs(1)
                         .build())
                 .batchingConfig(BatchingConfig.builder().build())
+                // Tests wait on delivery; the fastest profile keeps those waits short.
+                .deliveryProfile(DeliveryProfile.LOW_LATENCY)
                 .build();
     }
 }

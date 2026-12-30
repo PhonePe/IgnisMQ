@@ -217,13 +217,14 @@ say so and it can be, but nothing in the bundle builds that shape today.
 
 ## Actions and the roles
 
-Every mutating endpoint carries a role, and **deactivation carries a different one**.
+Every mutating endpoint carries a role, **deactivation carries a different one**, and so does
+reading message payloads.
 
 | Role | Grants |
 |---|---|
-| `ignismq_operate` | Shovel, scheduled shovel, sweep, consumer scaling, dead replay and purge |
+| `ignismq_operate` | Shovel, scheduled shovel, sweep, consumer scaling, backpressure, shard increase, dead replay and purge, sideline purge |
 | `ignismq_deactivate` | Deactivation, and nothing else |
-| `ignismq_read_messages` | Reading message payloads (dead messages). Separate because payloads may hold personal or sensitive data; counts stay open |
+| `ignismq_read_messages` | `GET /queues/{name}/messages?store=main\|sideline\|dead&limit=20` (max 100): read-only peek at message payloads. Separate because payloads may hold personal or sensitive data; counts stay open |
 
 They are separate because deactivation cannot be undone by any API. The grant that lets an on-call
 engineer drain a sideline at 3am should not also let them destroy a queue, and `ignismq_operate` is

@@ -15,6 +15,8 @@
  */
 package com.phonepe.ignis;
 
+import com.aerospike.client.query.RecordSet;
+import com.aerospike.client.query.Statement;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.common.Envelope;
@@ -22,11 +24,14 @@ import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.service.AerospikeQueueService;
 import com.phonepe.ignis.util.AerospikeTestBase;
 import com.phonepe.ignis.util.RequestFactory;
+import com.phonepe.ignis.utils.Constants;
+import com.phonepe.ignis.utils.Utils;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.curator.framework.CuratorFramework;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
 
 import java.lang.reflect.Field;
 import java.time.Duration;
@@ -61,7 +66,7 @@ class GracefulDrainTest extends AerospikeTestBase {
         manager.stop();
 
         Assertions.assertEquals(List.of("m1"), slow.finished);
-        Assertions.assertTrue(drainedAgain().isEmpty(), "nothing left once the drain completes");
+        Assertions.assertEquals(0, storedMessages(), "nothing left once the drain completes");
     }
 
     @Test
@@ -75,15 +80,29 @@ class GracefulDrainTest extends AerospikeTestBase {
         manager.stop();
 
         Assertions.assertTrue(slow.finished.isEmpty());
-        final List<Envelope<String>> redelivered = drainedAgain();
+        final List<Envelope<String>> redelivered = redelivered();
         Assertions.assertEquals(1, redelivered.size());
         Assertions.assertEquals("m1", redelivered.get(0).getPayload());
         Assertions.assertEquals(0, redelivered.get(0).getAttempt());
         Assertions.assertNull(redelivered.get(0).getLastError());
     }
 
-    /** Starts a fresh manager on the same storage and collects whatever is still queued. */
-    private List<Envelope<String>> drainedAgain() throws Exception {
+    /** Every message record left in the queue's stores, claimed or not. */
+    private long storedMessages() {
+        final Statement statement = new Statement();
+        statement.setNamespace(AEROSPIKE_NAMESPACE);
+        statement.setSetName(Utils.getMagazineSet(CLIENT_ID, Constants.AEROSPIKE_DATA_SET));
+        long records = 0;
+        try (RecordSet recordSet = aerospikeClient.query(null, statement)) {
+            while (recordSet.next()) {
+                records++;
+            }
+        }
+        return records;
+    }
+
+    /** Starts a fresh manager on the same storage and collects the first message it delivers. */
+    private List<Envelope<String>> redelivered() throws Exception {
         final List<Envelope<String>> received = new CopyOnWriteArrayList<>();
         final IgnisMQManager manager = manager(10_000, new SlowHandler(0) {
             @Override
@@ -96,7 +115,7 @@ class GracefulDrainTest extends AerospikeTestBase {
             doReturn(Map.of(QUEUE, manager.getStoredQueue(QUEUE).orElseThrow()))
                     .when(serviceOf(manager)).getQueues(true);
             manager.refreshQueues();
-            Awaitility.await().pollDelay(Duration.ofSeconds(8)).atMost(Duration.ofSeconds(20)).until(() -> true);
+            Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> !received.isEmpty());
             return received;
         } finally {
             manager.stop();

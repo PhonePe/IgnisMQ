@@ -46,8 +46,8 @@ history configuration.
 **Severity: high.** Consumers tried to claim work and gave up without getting any. Usually means
 contention: too many consumers against too few shards.
 
-**Check:** consumer count against shard count. Either reduce `concurrency` or create the queue with
-more shards — shard count is fixed once persisted.
+**Check:** consumer count against shard count. Either reduce `concurrency` or raise the shard count
+with `increaseShards` (it can never be lowered).
 
 ### 3. Sustained hole skips — `magazine.fire.hole.skips` climbing steadily
 

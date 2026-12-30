@@ -32,13 +32,13 @@ import com.phonepe.ignis.metric.QueueStat;
 import com.phonepe.ignis.refresh.RefreshableQueue;
 import com.phonepe.ignis.request.ShovelConfig;
 import com.phonepe.ignis.response.ActionResult;
-import com.phonepe.ignis.response.DeadMessages;
 import com.phonepe.ignis.response.InstanceMetrics;
 import com.phonepe.ignis.response.InstanceQueue;
 import com.phonepe.ignis.response.InstanceView;
 import com.phonepe.ignis.response.MeterSample;
 import com.phonepe.ignis.response.QueueDepth;
 import com.phonepe.ignis.response.QueueDetail;
+import com.phonepe.ignis.response.QueueMessages;
 import com.phonepe.ignis.response.QueueSummary;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.utils.Utils;
@@ -68,7 +68,9 @@ import java.util.function.Predicate;
  * the two, and the response types say which.
  */
 public final class IgnisMQService {
-
+    public static final String MAIN_STORE = "main";
+    public static final String SIDELINE_STORE = "sideline";
+    public static final String DEAD_STORE = "dead";
     private static final int MAX_PEEK = 100;
     private static final String SCOPE_CLUSTER = "cluster";
     private static final String SCOPE_INSTANCE = "instance";
@@ -228,14 +230,39 @@ public final class IgnisMQService {
                 "Deactivated the queue. There is no supported way to activate it again.");
     }
 
-    public DeadMessages dead(final String name, final int limit) {
+    /** @param store {@link #MAIN_STORE}, {@link #SIDELINE_STORE} or {@link #DEAD_STORE}. */
+    public QueueMessages messages(final String name, final String store, final int limit) {
         final IQueue<?> queue = localQueue(name);
+        final int bounded = Math.min(Math.max(0, limit), MAX_PEEK);
         try {
-            return new DeadMessages(name, queue.getDeadMessageCount(),
-                    queue.peekDeadMessages(Math.min(Math.max(0, limit), MAX_PEEK)));
+            return switch (store) {
+                case MAIN_STORE -> new QueueMessages(name, store, queue.getPendingMessageCount(),
+                        queue.peekMessages(bounded));
+                case SIDELINE_STORE -> new QueueMessages(name, store, queue.getSidelinedMessageCount(),
+                        queue.peekSidelinedMessages(bounded));
+                case DEAD_STORE -> new QueueMessages(name, store, queue.getDeadMessageCount(),
+                        queue.peekDeadMessages(bounded));
+                default -> throw new BadRequestException("store must be main, sideline or dead");
+            };
         } catch (JsonProcessingException e) {
-            throw new InternalServerErrorException("Could not read dead messages of '" + name + "'", e);
+            throw new InternalServerErrorException("Could not read " + store + " messages of '" + name + "'", e);
         }
+    }
+
+    public ActionResult purgeSidelinedMessages(final String name, final String confirmation) {
+        if (!name.equals(confirmation)) {
+            throw new BadRequestException("Purging sidelined messages of '" + name + "' requires confirm=" + name);
+        }
+        final int purged = localQueue(name).purgeSidelinedMessages();
+        return new ActionResult(name, "purge-sideline", SCOPE_CLUSTER, "Deleted " + purged + " sidelined message(s).");
+    }
+
+    public ActionResult increaseShards(final String name, final int count) {
+        requireStored(name);
+        manager.increaseShards(name, count);
+        invalidate(name);
+        return new ActionResult(name, "shards", SCOPE_CLUSTER, "The queue now has " + count + " shards here; "
+                + "other instances rebuild it on their next refresh and serve the old shards until then.");
     }
 
     public ActionResult replayDeadMessages(final String name, final int count) {
@@ -341,10 +368,11 @@ public final class IgnisMQService {
 
     private static InstanceQueue instanceQueue(final String name, final IQueue<?> queue) {
         if (!(queue instanceof RefreshableQueue refreshable)) {
-            return new InstanceQueue(name, 0, 0, null, null);
+            return new InstanceQueue(name, 0, 0, 0, null, null);
         }
         final ShovelConfig shovelConfig = refreshable.getShovelConfig();
-        return new InstanceQueue(name, refreshable.getNoOfConsumers(), refreshable.getNoOfShovelConsumers(),
+        return new InstanceQueue(name, refreshable.getShards(), refreshable.getNoOfConsumers(),
+                refreshable.getNoOfShovelConsumers(),
                 Objects.isNull(shovelConfig) ? null : shovelConfig.getConcurrency(),
                 Objects.isNull(shovelConfig) ? null : shovelConfig.getTimeIntervalInSecs());
     }

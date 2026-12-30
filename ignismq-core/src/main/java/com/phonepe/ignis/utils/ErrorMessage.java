@@ -26,6 +26,8 @@ import lombok.NoArgsConstructor;
 public class ErrorMessage {
     public static final String BACKPRESSURE_VALIDATION_MESSAGE
             = "backpressure maxDepth must be at least 1 and warnAtPct between 1 and 99";
+    public static final String SHARD_INCREASE_FORMAT = "shards must be above the current %d and at most %d; "
+            + "shards can never be decreased";
     public static final String DEDUPE_VALIDATION_MESSAGE = "dedupe window must be a finite, valid duration";
     public static final String MESSAGE_ID_REQUIRED = "This queue dedupes on the message id, so a publish must carry one";
     public static final String QUEUE_EXPIRY_VALIDATION_MESSAGE

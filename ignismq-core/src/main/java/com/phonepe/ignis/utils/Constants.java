@@ -67,6 +67,7 @@ public class Constants {
     public static final int MAX_DURATION_ALLOWED_IN_SECONDS = 365 * 24 * 60 * 60; // 1 year
     public static final int REFRESH_INTERVAL_IN_MS = 5 * 60 * 1000; // 5 minutes
     public static final int MAX_CONSUMERS_ALLOWED = 100;
+    public static final int MAX_SHARDS = 512;
     public static final int TTL_FACTOR_FOR_QUEUE_EXPIRY = 2;
     public static final int NEVER_EXPIRE = -1;
     public static final long DEFAULT_SWEEPER_PERIOD_IN_MS = 15 * 60 * 1000L;

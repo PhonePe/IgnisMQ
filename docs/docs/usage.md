@@ -352,9 +352,10 @@ queue.replayDeadMessages(100);     // back to the queue with a fresh attempt cou
 queue.purgeDeadMessages();
 ```
 
-Over HTTP (Dropwizard bundle): `GET /ignismq/v1/queues/{name}/dead?limit=20` (max 100; role
-`ignismq_read_messages`, since payloads may be sensitive), `POST .../dead/replay?count=100` and
-`POST .../dead/purge?confirm={name}` (operator role).
+Over HTTP (Dropwizard bundle): `GET /ignismq/v1/queues/{name}/messages?store=dead&limit=20`
+(role `ignismq_read_messages`, since payloads may be sensitive; `store=main` and `store=sideline`
+work too), `POST .../dead/replay?count=100`, `POST .../dead/purge?confirm={name}` and
+`POST .../sideline/purge?confirm={name}` (operator role).
 Dead messages expire after `messageExpiry`, counted from when they died.
 
 ### Dedupe

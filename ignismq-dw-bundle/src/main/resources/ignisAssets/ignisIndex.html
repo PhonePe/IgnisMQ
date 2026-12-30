@@ -407,9 +407,14 @@
                     <div class="empty">Select a queue.</div>
                 </div>
                 <div class="card" id="shards"></div>
-                <div class="card" id="dead">
-                    <h2>Dead messages <span class="tag instance">this instance</span></h2>
-                    <div class="body" id="dead-body"><div class="empty">Select a queue.</div></div>
+                <div class="card" id="messages">
+                    <h2>Messages <span class="tag instance">this instance</span>
+                        <select id="msg-store" aria-label="Store">
+                            <option value="main">waiting</option>
+                            <option value="sideline">sidelined</option>
+                            <option value="dead">dead</option>
+                        </select></h2>
+                    <div class="body" id="messages-body"><div class="empty">Select a queue.</div></div>
                     <div class="action dead-action">
                         <div class="what"><b>Replay dead messages</b>
                             <span>Moves them back to the queue with a fresh attempt count.</span></div>
@@ -423,6 +428,14 @@
                 confirm.</span></div>
                         <input id="purge-confirm" type="text" placeholder="queue name" aria-label="Type the queue name">
                         <button id="purge-dead" class="go danger" type="button" disabled>Purge</button>
+                    </div>
+                    <div class="action sideline-action">
+                        <div class="what"><b>Purge sidelined messages</b>
+                            <span><strong>Irreversible.</strong> Deletes every sidelined message instead of retrying it.
+                Type the queue name to confirm.</span></div>
+                        <input id="purge-sideline-confirm" type="text" placeholder="queue name"
+                               aria-label="Type the queue name">
+                        <button id="purge-sideline" class="go danger" type="button" disabled>Purge</button>
                     </div>
                 </div>
                 <div class="card">
@@ -467,6 +480,14 @@
                         <input id="bp-warn-pct" type="number" min="1" max="99" value="70" aria-label="Warn at percent">
                         <button id="set-backpressure" class="go" type="button" disabled>Set</button>
                         <button id="remove-backpressure" class="go" type="button" disabled>Remove</button>
+                    </div>
+                    <div class="action">
+                        <div class="what"><b>Increase shards</b>
+                            <span class="tag cluster">cluster</span>
+                            <span>Spreads the queue over more shards. <strong>Cannot be decreased.</strong> This instance
+                rebuilds the queue now; others on their next refresh, serving the old shards until then.</span></div>
+                        <input id="shard-count" type="number" min="2" max="512" value="16" aria-label="Shards">
+                        <button id="increase-shards" class="go" type="button" disabled>Increase</button>
                     </div>
                     <div class="action">
                         <div class="what"><b>Sweep now</b>
@@ -835,7 +856,7 @@
         renderOverview(detail);
         renderShards(detail);
         setActionState(detail);
-        loadDead(detail, current);
+        loadMessages(detail, current);
         stamp();
       } catch (error) {
         if (current === version) {
@@ -904,7 +925,8 @@
         ['created', new Date(queue.createdAt).toLocaleString()]
       ].map(cell).join('');
       const settings = [
-        ['configured shards', queue.shards],
+        ['shards', detail.instance && detail.instance.shards !== queue.shards
+          ? `${num(queue.shards)} (${num(detail.instance.shards)} here until the next refresh)` : queue.shards],
         ['queue expiry', persistent ? 'never' : duration(queue.queueExpirySeconds * 1000)],
         ['handler timeout', duration(queue.handlerTimeoutMillis)],
         ['sweep window', duration(queue.sweepDurationMillis)],
@@ -1041,10 +1063,12 @@
       const deadReason = limited ? notHere : 'This queue has no attempt limit, so nothing goes dead.';
       gate('replay-dead', adopted && limited, deadReason, permissions.operate, 'ignismq_operate');
       gate('purge-dead', adopted && limited, deadReason, permissions.operate, 'ignismq_operate');
+      gate('purge-sideline', adopted, notHere, permissions.operate, 'ignismq_operate');
+      gate('increase-shards', active, inactive, permissions.operate, 'ignismq_operate');
     }
 
     const ACTION_BUTTONS = ['add-consumers', 'stop-consumers', 'shovel', 'schedule-shovel', 'sweep', 'deactivate',
-      'replay-dead', 'purge-dead', 'set-backpressure', 'remove-backpressure'];
+      'replay-dead', 'purge-dead', 'purge-sideline', 'increase-shards', 'set-backpressure', 'remove-backpressure'];
     let running = false;
 
     /**
@@ -1128,50 +1152,74 @@
           `Type the queue name exactly - "${selected}" - to deactivate it.`);
         return;
       }
-      if (window.confirm(`Deactivate ${selected}?\n\nThis cannot be undone by any API. Consumers stop on every `
+      const persistent = lastDetail && lastDetail.queue.queueType === 'PERSISTENT'
+        ? 'This is a PERSISTENT queue: its messages are kept but nothing will consume them.\n\n' : '';
+      if (window.confirm(`Deactivate ${selected}?\n\n${persistent}This cannot be undone by any API. Consumers stop on every `
           + `instance and anything still in the queue stays there.`)) {
         act('deactivate', 'deactivate', `?confirm=${encodeURIComponent(typed)}`,
           {working: 'Deactivating...', title: `Deactivating ${selected}`, detail: 'This cannot be undone.'});
       }
     });
 
-    async function loadDead(detail, current) {
-      const body = el('dead-body');
+    /** Counts come from the depth already shown; payloads need their own role, as they may hold personal data. */
+    async function loadMessages(detail, current) {
+      const body = el('messages-body');
       const limited = detail.queue.maxAttempts > 0;
-      document.querySelectorAll('.dead-action').forEach(row => { row.hidden = !limited; });
-      if (!limited) {
-        body.innerHTML = '<div class="empty">No attempt limit: failed messages stay in the sideline.</div>';
-        return;
+      const deadOption = el('msg-store').querySelector('option[value="dead"]');
+      deadOption.hidden = !limited;
+      if (!limited && el('msg-store').value === 'dead') {
+        el('msg-store').value = 'main';
       }
-      if (!detail.instance) {
+      const store = el('msg-store').value;
+      document.querySelectorAll('.dead-action').forEach(row => { row.hidden = store !== 'dead'; });
+      document.querySelectorAll('.sideline-action').forEach(row => { row.hidden = store !== 'sideline'; });
+      if (!detail.instance || !detail.depth) {
         body.innerHTML = '<div class="empty">This instance does not serve this queue.</div>';
         return;
       }
+      const total = {main: detail.depth.unconsumed, sideline: detail.depth.sidelined, dead: detail.depth.dead}[store];
+      const stat = `<div class="stats"><div class="stat"><b class="num">${num(total)}</b>
+        <span>${el('msg-store').selectedOptions[0].textContent}</span></div></div>`;
       if (!permissions.readMessages) {
-        body.innerHTML = `<p class="note">Reading message payloads needs the
+        body.innerHTML = stat + `<p class="note">Reading message payloads needs the
           <code>ignismq_read_messages</code> role, granted separately because payloads may hold personal data.</p>`;
         return;
       }
       try {
-        const dead = await json(`${api}/queues/${encodeURIComponent(selected)}/dead?limit=20`);
+        const page = await json(`${api}/queues/${encodeURIComponent(selected)}/messages?store=${store}&limit=20`);
         if (current !== version) {
           return;
         }
-        const rows = dead.messages.map(message => `<tr><td>${esc(message.id || '-')}</td>
+        const rows = page.messages.map(message => `<tr><td>${esc(message.id || '-')}</td>
             <td class="num">${num(message.attempt)}</td><td>${esc(message.lastError || '-')}</td>
-            <td>${message.sidelinedAt ? new Date(message.sidelinedAt).toLocaleString() : '-'}</td>
+            <td>${message.publishedAt ? new Date(message.publishedAt).toLocaleString() : '-'}</td>
             <td class="payload">${esc((typeof message.payload === 'string' ? message.payload
               : JSON.stringify(message.payload)).slice(0, 300))}</td></tr>`).join('');
-        body.innerHTML = `<div class="stats"><div class="stat"><b class="num">${num(dead.count)}</b><span>dead</span></div></div>`
-          + (rows ? `<table class="dead-table"><thead><tr><th>id</th><th>attempt</th><th>last error</th>
-            <th>failed at</th><th>payload</th></tr></thead><tbody>${rows}</tbody></table>`
-            : '<div class="empty">No dead messages.</div>');
+        body.innerHTML = stat + (rows ? `<table class="dead-table"><thead><tr><th>id</th><th>attempt</th>
+            <th>last error</th><th>published</th><th>payload</th></tr></thead><tbody>${rows}</tbody></table>`
+            : '<div class="empty">No messages.</div>');
       } catch (error) {
         if (current === version) {
-          body.innerHTML = `<div class="empty">${esc(error.message)}</div>`;
+          body.innerHTML = stat + `<div class="empty">${esc(error.message)}</div>`;
         }
       }
     }
+
+    el('msg-store').addEventListener('change', () => loadQueue(version));
+    el('increase-shards').addEventListener('click', () => act('increase-shards', 'shards',
+      `?count=${count('shard-count')}`, {working: 'Increasing...', title: `Increasing shards of ${selected}`,
+        detail: 'Shards can never be decreased.'}));
+    el('purge-sideline').addEventListener('click', () => {
+      const typed = el('purge-sideline-confirm').value.trim();
+      if (typed !== selected) {
+        toast('error', 'Confirmation does not match', `Type the queue name exactly - "${selected}" - to purge.`);
+        return;
+      }
+      if (window.confirm(`Delete every sidelined message of ${selected}? They will not be retried. This cannot be undone.`)) {
+        act('purge-sideline', 'sideline/purge', `?confirm=${encodeURIComponent(typed)}`,
+          {working: 'Purging...', title: `Purging sidelined messages of ${selected}`, detail: 'This cannot be undone.'});
+      }
+    });
 
     el('replay-dead').addEventListener('click', () => act('replay-dead', 'dead/replay',
       `?count=${count('replay-count')}`, {working: 'Replaying...', title: `Replaying dead messages of ${selected}`,

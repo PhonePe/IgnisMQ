@@ -466,12 +466,17 @@ public final class ConsoleDemoApplication extends Application<ConsoleDemoConfigu
                     .dead(persistent(name) ? 2 : 0)
                     .build());
             when(queue.getNoOfConsumers()).thenAnswer(invocation -> consumers.get());
+            when(queue.getShards()).thenReturn(shards);
             when(queue.getNoOfShovelConsumers()).thenReturn(drifting ? 1 : 0);
             when(queue.getShovelConfig()).thenReturn(drifting
                     ? ShovelConfig.builder().concurrency(4).timeIntervalInSecs(600).build() : null);
             final List<Envelope<String>> dead = persistent(name) ? deadMessages() : List.of();
             when(queue.getDeadMessageCount()).thenReturn((long) dead.size());
             when(queue.peekDeadMessages(org.mockito.ArgumentMatchers.anyInt())).thenReturn(dead);
+            when(queue.peekSidelinedMessages(org.mockito.ArgumentMatchers.anyInt())).thenReturn(deadMessages());
+            when(queue.peekMessages(org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of(
+                    Envelope.<String>builder().id("ORD-3101").publishedAt(System.currentTimeMillis() - 4_000L)
+                            .payload("{\"orderId\":\"ORD-3101\",\"amount\":80.00}").build()));
             return queue;
         }
     }

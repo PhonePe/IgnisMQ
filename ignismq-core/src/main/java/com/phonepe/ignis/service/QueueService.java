@@ -41,6 +41,8 @@ public sealed interface QueueService extends QueueStatsStore permits AerospikeQu
 
     void updateShovelConfig(final String name, final int shovelConcurrency, final int shovelTimeInterval);
 
+    void updateShards(final String name, final int shards);
+
     /** {@code backpressure} null removes the limit. */
     void updateBackpressure(final String name, final Backpressure backpressure);
 

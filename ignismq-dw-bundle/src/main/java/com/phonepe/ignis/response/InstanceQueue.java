@@ -19,8 +19,11 @@ package com.phonepe.ignis.response;
 /**
  * What this process is running for one queue. Consumer and shovel counts are per-instance by
  * construction - the cluster total is the sum over instances, which no instance can see.
+ *
+ * @param shards what this instance runs with; below the stored count until it rebuilds after an increase.
  */
 public record InstanceQueue(String name,
+                            int shards,
                             int consumers,
                             int shovels,
                             Integer shovelConcurrency,

@@ -69,6 +69,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -102,6 +103,8 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
     private final QueueMeters meters;
     private final PollBackoff pollBackoff;
     private final PublishGuard publishGuard;
+    /** Set when the queue is being replaced or deactivated here; consumers then requeue what they hold. */
+    private final AtomicBoolean retiring = new AtomicBoolean();
     /** Null when the queue does not dedupe. */
     private final PublishDeduper deduper;
     private final long pollPeriodMs;
@@ -232,6 +235,11 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
     }
 
     @Override
+    public List<Envelope<M>> peekMessages(final int limit) {
+        return peek(magazine, limit);
+    }
+
+    @Override
     public QueueMetaData getMetaData() {
         return metaData(false);
     }
@@ -254,6 +262,16 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
     @Override
     public void shovelSidelinedMessages(final int concurrency) {
         createShovel(concurrency, true, 0);
+    }
+
+    @Override
+    public List<Envelope<M>> peekSidelinedMessages(final int limit) {
+        return peek(sidelineMagazine, limit);
+    }
+
+    @Override
+    public int purgeSidelinedMessages() {
+        return drain(sidelineMagazine, Integer.MAX_VALUE, data -> true);
     }
 
     @Override
@@ -293,11 +311,17 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
                 .forEach(i -> consumers.add(scheduler.scheduleRepeating(
                         new MagazineConsumerTask<>(magazine, failedMessageRouter, messageHandler,
                                 mapper, clazz, batchingConfig, Constants.CONSUMER_RUN_BUDGET_IN_MS,
-                                handlerExecutor, handlerTimeoutMillis, meters, pollBackoff, scheduler::isStopped),
+                                handlerExecutor, handlerTimeoutMillis, meters, pollBackoff,
+                                () -> scheduler.isStopped() || retiring.get()),
                         Constants.INITIAL_DELAY_IN_MS,
                         pollPeriodMs)));
         log.info("Created {} new consumers of queue '{}', Total consumers = {}",
                 count, magazine.getMagazineIdentifier(), consumers.size());
+    }
+
+    @Override
+    public int getShards() {
+        return magazine.getShards();
     }
 
     @Override
@@ -346,6 +370,16 @@ public final class MagazineQueue<M> implements IQueue<M>, RefreshableQueue {
      */
     private void releaseFinishedShovels() {
         sidelineConsumers.removeIf(ScheduledTask::isDone);
+    }
+
+    /**
+     * Stops every consumer and shovel as a drain would: a message whose handler is interrupted goes
+     * back on the queue unchanged rather than counting as a failed attempt.
+     */
+    void retire() {
+        retiring.set(true);
+        stopConsumers(Constants.MAX_CONSUMERS_ALLOWED);
+        stopShovelConsumers(Constants.MAX_CONSUMERS_ALLOWED);
     }
 
     /** @return number of meters removed: this queue's and its magazines'. */

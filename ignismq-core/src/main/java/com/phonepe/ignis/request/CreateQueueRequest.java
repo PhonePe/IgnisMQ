@@ -48,7 +48,7 @@ public class CreateQueueRequest {
     @NotBlank
     private final String name;
     @Min(1)
-    @Max(512)
+    @Max(Constants.MAX_SHARDS)
     private final Integer shards;
     private final TimeToLive messageExpiry;
     private final TimeToLive queueExpiry;

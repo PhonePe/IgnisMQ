@@ -14,6 +14,9 @@ The primary interface for interacting with a queue. Generic parameter `M` is the
 |--------|-----------|-------------|
 | `publish` | `boolean publish(M message) throws JsonProcessingException` | Serializes the message to JSON and stores it with a generated id. Returns `true` on success. |
 | `publish` | `boolean publish(Message<M> message) throws JsonProcessingException` | Same, with an optional caller-supplied `id` (e.g. a business key, for idempotency) and `headers`. Throws `IgnisMQException(QUEUE_FULL)` when the queue has a [backpressure](#backpressure) limit and is at it; nothing is stored. On a queue with [dedupe](#dedupe) the id is required (`INVALID_REQUEST` without one), and a repeated id returns `true` without storing. |
+| `peekMessages` | `List<Envelope<M>> peekMessages(int limit) throws JsonProcessingException` | Up to `limit` waiting messages, without claiming or removing them. |
+| `peekSidelinedMessages` | `List<Envelope<M>> peekSidelinedMessages(int limit) throws JsonProcessingException` | Up to `limit` sidelined messages, without removing them. |
+| `purgeSidelinedMessages` | `int purgeSidelinedMessages()` | Deletes every sidelined message instead of retrying it. Returns how many. |
 | `getDeadMessageCount` | `long getDeadMessageCount()` | Messages that reached `maxAttempts`; `0` for a queue without a limit. |
 | `peekDeadMessages` | `List<Envelope<M>> peekDeadMessages(int limit) throws JsonProcessingException` | Up to `limit` dead messages with their id, attempt and last error, without removing them. |
 | `replayDeadMessages` | `int replayDeadMessages(int count)` | Moves up to `count` dead messages back to the queue with `attempt` reset to 0. Returns how many moved. |
@@ -219,6 +222,22 @@ Throws `INVALID_REQUEST` for an out-of-range limit and `QUEUE_NOT_FOUND` for a m
 
 ---
 
+#### increaseShards
+
+```java
+void increaseShards(String queueName, int shards)
+```
+
+Raises the queue's shard count (main, sideline and dead stores); it can never be lowered. The
+queue is rebuilt on this instance at once: consumers stop as in a drain and a new queue starts on
+the same storage, so no message is lost. Other instances keep serving the old shards until their
+next refresh (every 5 minutes), then rebuild too; until then messages on the new shards are
+delivered by instances that already rebuilt. `INVALID_REQUEST` unless `shards` is above the current
+count and at most 512; a one-shard queue can only be increased while empty. HTTP:
+`POST /ignismq/v1/queues/{name}/shards?count=` (operator role).
+
+---
+
 #### sweepQueue
 
 ```java
@@ -311,7 +330,7 @@ Request object for creating a new queue via `IgnisMQManager.createQueue()`.
 | Field | Type | Default | Constraints | Description |
 |-------|------|---------|-------------|-------------|
 | `name` | `String` | — | `@NotBlank` | Unique queue name. |
-| `shards` | `Integer` | `8` | `@Min(1) @Max(512)` | Shards for the underlying Magazine. Fixed once the queue exists. |
+| `shards` | `Integer` | `8` | `@Min(1) @Max(512)` | Shards for the underlying Magazine. Can be raised later with `increaseShards`, never lowered. |
 | `maxAttempts` | `int` | `5` | `>= 1` or `-1` (unlimited) | Failed deliveries before a message moves to the dead store. |
 | `queueType` | `QueueType` | `EPHEMERAL` | Fixed at creation | `EPHEMERAL` expires after `queueExpiry`; `PERSISTENT` lives until deleted. |
 | `messageExpiry` | `TimeToLive` | 2 days | Must be valid; `never()` only for persistent | TTL for individual messages. |

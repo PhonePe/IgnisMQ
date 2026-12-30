@@ -19,6 +19,11 @@ import com.phonepe.ignis.common.Envelope;
 
 import java.util.List;
 
-/** A queue's dead messages: the total, and the first few without removing them. */
-public record DeadMessages(String queue, long count, List<? extends Envelope<?>> messages) {
+/**
+ * The first few messages of one of a queue's stores, without claiming or removing them.
+ *
+ * @param store {@code main}, {@code sideline} or {@code dead}.
+ * @param count every message in that store.
+ */
+public record QueueMessages(String queue, String store, long count, List<? extends Envelope<?>> messages) {
 }

@@ -42,6 +42,10 @@ public class Utils {
         return String.format("%s_SIDELINE", name);
     }
 
+    public static String getDeadQueueName(final String name) {
+        return String.format("%s_DEAD", name);
+    }
+
     public static String getMagazineSet(final String clientId, final String setName) {
         return String.format(Constants.MAGAZINE_SET_FORMAT, clientId, setName);
     }

@@ -20,14 +20,19 @@ import com.aerospike.client.AerospikeException;
 import com.aerospike.client.ResultCode;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.ConsumerConfig;
+import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.metric.QueueMeters;
 import com.phonepe.ignis.scheduler.HandlerExecutor;
+import com.phonepe.ignis.storage.EnvelopeAttributes;
+import com.phonepe.ignis.storage.FailedMessageRouter;
 import com.phonepe.ignis.util.TestMessageHandler;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.magazine.Magazine;
+import com.phonepe.magazine.entity.MagazineAttributes;
 import com.phonepe.magazine.entity.MagazineData;
 import com.phonepe.magazine.exception.ErrorCode;
 import com.phonepe.magazine.exception.MagazineException;
@@ -72,18 +77,18 @@ class MagazineConsumerTaskTest {
 
         task(handler(true)).run();
 
-        verify(sidelineMagazine, never()).load(any());
+        verify(sidelineMagazine, never()).load(any(), any());
         assertEquals(1, messagesRetired(magazine));
     }
 
     @Test
     void testRejectedMessageIsSidelinedThenDeleted() {
         firesThen("msg1");
-        when(sidelineMagazine.load(stored("msg1"))).thenReturn(true);
+        when(sidelineMagazine.load(eq(stored("msg1")), any())).thenReturn(true);
 
         task(handler(false)).run();
 
-        verify(sidelineMagazine, times(1)).load(stored("msg1"));
+        verify(sidelineMagazine, times(1)).load(eq(stored("msg1")), any());
         verify(magazine, times(1)).delete(any());
     }
 
@@ -95,11 +100,11 @@ class MagazineConsumerTaskTest {
     @Test
     void testRejectedMessageIsNotDeletedWhenSidelineLoadReturnsFalse() {
         firesThen("msg1");
-        when(sidelineMagazine.load(stored("msg1"))).thenReturn(false);
+        when(sidelineMagazine.load(eq(stored("msg1")), any())).thenReturn(false);
 
         task(handler(false)).run();
 
-        verify(sidelineMagazine, times(1)).load(stored("msg1"));
+        verify(sidelineMagazine, times(1)).load(eq(stored("msg1")), any());
         verify(magazine, never()).delete(any());
     }
 
@@ -110,7 +115,7 @@ class MagazineConsumerTaskTest {
     @Test
     void testRejectedMessageIsNotDeletedWhenSidelineLoadThrows() {
         firesThen("msg1");
-        when(sidelineMagazine.load(stored("msg1"))).thenThrow(new RuntimeException("sideline down"));
+        when(sidelineMagazine.load(eq(stored("msg1")), any())).thenThrow(new RuntimeException("sideline down"));
 
         task(handler(false)).run();
 
@@ -124,7 +129,7 @@ class MagazineConsumerTaskTest {
     @Test
     void testThrowingHandlerDoesNotDeleteWhenSidelineRefuses() {
         firesThen("msg1");
-        when(sidelineMagazine.load(stored("msg1"))).thenReturn(false);
+        when(sidelineMagazine.load(eq(stored("msg1")), any())).thenReturn(false);
 
         task(throwingHandler(Collections.emptySet())).run();
 
@@ -141,7 +146,7 @@ class MagazineConsumerTaskTest {
 
         task(throwingHandler(Set.of(IllegalStateException.class))).run();
 
-        verify(sidelineMagazine, never()).load(any());
+        verify(sidelineMagazine, never()).load(any(), any());
         verify(magazine, times(1)).delete(any());
     }
 
@@ -153,13 +158,13 @@ class MagazineConsumerTaskTest {
         when(magazine.fire())
                 .thenReturn(stringData("msg1"), stringData("msg2"))
                 .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
-        when(sidelineMagazine.load(stored("msg1"))).thenReturn(false);
-        when(sidelineMagazine.load(stored("msg2"))).thenReturn(true);
+        when(sidelineMagazine.load(eq(stored("msg1")), any())).thenReturn(false);
+        when(sidelineMagazine.load(eq(stored("msg2")), any())).thenReturn(true);
 
         task(handler(false)).run();
 
-        verify(sidelineMagazine, times(1)).load(stored("msg1"));
-        verify(sidelineMagazine, times(1)).load(stored("msg2"));
+        verify(sidelineMagazine, times(1)).load(eq(stored("msg1")), any());
+        verify(sidelineMagazine, times(1)).load(eq(stored("msg2")), any());
         verify(magazine, times(1)).delete(any());
     }
 
@@ -273,8 +278,8 @@ class MagazineConsumerTaskTest {
         // A one-second budget rather than the production thirty: the property under test is that
         // the loop terminates on the budget at all, and asserting it against the real value would
         // cost this suite thirty seconds to learn nothing extra.
-        new MagazineConsumerTask<>(magazine, sidelineMagazine, handler(true), new ObjectMapper(),
-                String.class, null, 1_000L, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build())).run();
+        new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler(true), new ObjectMapper(),
+                String.class, null, 1_000L, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
         final long elapsed = System.currentTimeMillis() - started;
 
         assertTrue(elapsed < 15_000, "a backlogged consumer must hand its thread back; ran for " + elapsed + "ms");
@@ -345,7 +350,7 @@ class MagazineConsumerTaskTest {
     @Timeout(value = 60000, unit = java.util.concurrent.TimeUnit.MILLISECONDS)
     void testATimedOutHandlerSidelinesTheBatchAndReleasesTheThread() {
         firesThen("msg1");
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
         final HandlerExecutor executor = new HandlerExecutor(4);
         final CountDownLatch release = new CountDownLatch(1);
         final MessageHandler<String> hanging = new MessageHandler<>() {
@@ -368,12 +373,12 @@ class MagazineConsumerTaskTest {
 
         try {
             final long started = System.currentTimeMillis();
-            new MagazineConsumerTask<>(magazine, sidelineMagazine, hanging, new ObjectMapper(),
-                    String.class, null, 1_000L, executor, 300L, meters, new PollBackoff(ConsumerConfig.builder().build())).run();
+            new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), hanging, new ObjectMapper(),
+                    String.class, null, 1_000L, executor, 300L, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
             final long elapsed = System.currentTimeMillis() - started;
 
             assertTrue(elapsed < 20_000, "the consumer must not wait out a hung handler; waited " + elapsed + "ms");
-            verify(sidelineMagazine, atLeastOnce()).load(any());
+            verify(sidelineMagazine, atLeastOnce()).load(any(), any());
             verify(magazine, atLeastOnce()).delete(any());
         } finally {
             release.countDown();
@@ -390,7 +395,7 @@ class MagazineConsumerTaskTest {
     @Timeout(value = 60000, unit = java.util.concurrent.TimeUnit.MILLISECONDS)
     void testATimeoutIsNeverIgnorableEvenWhenTheHandlerSaysSo() {
         firesThen("msg1");
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
         final HandlerExecutor executor = new HandlerExecutor(4);
         final CountDownLatch release = new CountDownLatch(1);
         final MessageHandler<String> hanging = new MessageHandler<>() {
@@ -413,10 +418,10 @@ class MagazineConsumerTaskTest {
         };
 
         try {
-            new MagazineConsumerTask<>(magazine, sidelineMagazine, hanging, new ObjectMapper(),
-                    String.class, null, 1_000L, executor, 300L, meters, new PollBackoff(ConsumerConfig.builder().build())).run();
+            new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), hanging, new ObjectMapper(),
+                    String.class, null, 1_000L, executor, 300L, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
 
-            verify(sidelineMagazine, atLeastOnce()).load(any());
+            verify(sidelineMagazine, atLeastOnce()).load(any(), any());
         } finally {
             release.countDown();
             executor.stop();
@@ -455,14 +460,14 @@ class MagazineConsumerTaskTest {
     @Test
     void testAMixedDrainDeletesAcceptedAndSidelinesRejectedMessages() {
         final Magazine<String> selfSidelining = mock(Magazine.class);
-        when(selfSidelining.load(any())).thenReturn(true);
+        when(selfSidelining.load(any(), any())).thenReturn(true);
         when(selfSidelining.fire())
                 .thenReturn(stringData("true"), stringData("false"), data(null), null);
 
         selfSidelinedTask(selfSidelining, new TestMessageHandler(), String.class).run();
 
         verify(selfSidelining, times(4)).fire();
-        verify(selfSidelining, times(1)).load(any());
+        verify(selfSidelining, times(1)).load(any(), any());
         assertEquals(3, messagesRetired(selfSidelining));
     }
 
@@ -473,7 +478,7 @@ class MagazineConsumerTaskTest {
     @Test
     void testANonStringMessageIsDeserialisedBeforeReachingTheHandler() {
         final Magazine<String> selfSidelining = mock(Magazine.class);
-        when(selfSidelining.load(any())).thenReturn(true);
+        when(selfSidelining.load(any(), any())).thenReturn(true);
         when(selfSidelining.fire())
                 .thenReturn(data("1"), data("1"), data("0"), data(null), null);
 
@@ -497,7 +502,7 @@ class MagazineConsumerTaskTest {
         selfSidelinedTask(selfSidelining, positiveOnly, Integer.class).run();
 
         verify(selfSidelining, times(5)).fire();
-        verify(selfSidelining, times(1)).load(any());
+        verify(selfSidelining, times(1)).load(any(), any());
         assertEquals(4, messagesRetired(selfSidelining));
     }
 
@@ -512,18 +517,18 @@ class MagazineConsumerTaskTest {
     @Test
     void testABatchedDrainSidelinesOnlyTheRejectedBatch() {
         final Magazine<String> selfSidelining = mock(Magazine.class);
-        when(selfSidelining.load(any())).thenReturn(true);
+        when(selfSidelining.load(any(), any())).thenReturn(true);
         when(selfSidelining.fire()).thenReturn(stringData("true"), stringData("false"), stringData("true"),
                 stringData("true"), stringData("true"), stringData("true"), data(null), null);
 
-        new MagazineConsumerTask<>(selfSidelining, selfSidelining, new TestMessageHandler(),
+        new MagazineConsumerTask<>(selfSidelining, new FailedMessageRouter(selfSidelining, null, 0), new TestMessageHandler(),
                 new ObjectMapper(), String.class,
                 BatchingConfig.builder().maxBatchSize(3).maxWaitTimeInSecs(1).build(),
                 Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS,
-                meters, new PollBackoff(ConsumerConfig.builder().build())).run();
+                meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
 
         // The rejected batch is sidelined message by message; both accepted batches are deleted.
-        verify(selfSidelining, times(3)).load(any());
+        verify(selfSidelining, times(3)).load(any(), any());
         assertEquals(7, messagesRetired(selfSidelining));
         // Depth is never consulted: that read was one per consumer per wait, with nothing to do.
         verify(selfSidelining, never()).getMetaData();
@@ -579,11 +584,11 @@ class MagazineConsumerTaskTest {
     @Test
     void testThrowingHandlerDeletesOnceTheSidelineHasAccepted() {
         firesThen("msg1");
-        when(sidelineMagazine.load(stored("msg1"))).thenReturn(true);
+        when(sidelineMagazine.load(eq(stored("msg1")), any())).thenReturn(true);
 
         task(throwingHandler(Collections.emptySet())).run();
 
-        verify(sidelineMagazine, times(1)).load(any());
+        verify(sidelineMagazine, times(1)).load(any(), any());
         verify(magazine, times(1)).delete(any());
     }
 
@@ -618,7 +623,7 @@ class MagazineConsumerTaskTest {
         selfSidelinedTask(selfSidelining, handler, Integer.class).run();
 
         verify(selfSidelining, times(1)).delete(any());
-        verify(selfSidelining, never()).load(any());
+        verify(selfSidelining, never()).load(any(), any());
     }
 
     /**
@@ -631,12 +636,12 @@ class MagazineConsumerTaskTest {
         when(magazine.fire())
                 .thenReturn(data("not-valid-json{{{"), data("5"))
                 .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         integerBatchTask(rejectingIntegerHandler()).run();
 
-        verify(sidelineMagazine, times(1)).load("not-valid-json{{{");
-        verify(sidelineMagazine, times(1)).load("5");
+        verify(sidelineMagazine, times(1)).load(eq("not-valid-json{{{"), any());
+        verify(sidelineMagazine, times(1)).load(eq("5"), any());
     }
 
     /**
@@ -649,12 +654,12 @@ class MagazineConsumerTaskTest {
         when(magazine.fire())
                 .thenReturn(data("not-valid-json{{{"))
                 .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
         final IntegerDispatchRecordingHandler handler = new IntegerDispatchRecordingHandler();
 
-        new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+        new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 Integer.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build())).run();
+                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
 
         assertTrue(handler.single.isEmpty(), "there is no message to hand to handle(M)");
         assertTrue(handler.batched.isEmpty(), "and no batch to hand to handle(List) either");
@@ -671,7 +676,7 @@ class MagazineConsumerTaskTest {
         when(magazine.fire())
                 .thenReturn(data("not-valid-json{{{"), data("5"))
                 .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
-        when(sidelineMagazine.load(any())).thenReturn(false);
+        when(sidelineMagazine.load(any(), any())).thenReturn(false);
 
         integerBatchTask(acceptingIntegerHandler()).run();
 
@@ -781,6 +786,112 @@ class MagazineConsumerTaskTest {
     }
 
     @SuppressWarnings("unchecked")
+    @Test
+    void handlerSeesTheEnvelope() {
+        when(magazine.fire())
+                .thenReturn(new MagazineData<>(stored("msg1"), 1, 0, "TEST_QUEUE",
+                        EnvelopeAttributes.forPublish("order-1", Map.of("tenant", "t1"))))
+                .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
+        final List<Envelope<String>> seen = new ArrayList<>();
+
+        task(new TestMessageHandler() {
+            @Override
+            public boolean handleEnvelope(final Envelope<String> envelope) {
+                seen.add(envelope);
+                return true;
+            }
+        }).run();
+
+        assertEquals(1, seen.size());
+        assertEquals("order-1", seen.get(0).getId());
+        assertEquals(Map.of("tenant", "t1"), seen.get(0).getHeaders());
+        assertEquals("msg1", seen.get(0).getPayload());
+    }
+
+    @Test
+    void sidelinedMessageCarriesAttemptAndReason() {
+        when(magazine.fire())
+                .thenReturn(new MagazineData<>(stored("msg1"), 1, 0, "TEST_QUEUE",
+                        EnvelopeAttributes.forPublish("order-1", null)))
+                .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
+        final ArgumentCaptor<MagazineAttributes> sidelined = ArgumentCaptor.forClass(MagazineAttributes.class);
+        when(sidelineMagazine.load(eq(stored("msg1")), sidelined.capture())).thenReturn(true);
+
+        task(handler(false)).run();
+
+        final Envelope<String> envelope = EnvelopeAttributes.toEnvelope(sidelined.getValue(), "msg1");
+        assertEquals("order-1", envelope.getId());
+        assertEquals(1, envelope.getAttempt());
+        assertEquals(IgnisMetrics.REASON_REJECTED, envelope.getLastError());
+        assertTrue(Objects.nonNull(envelope.getSidelinedAt()));
+    }
+
+    @Test
+    void sidelinedLegacyMessageCountsItsAttemptAndKeepsTheExceptionReason() {
+        firesThen("msg1");
+        final ArgumentCaptor<MagazineAttributes> sidelined = ArgumentCaptor.forClass(MagazineAttributes.class);
+        when(sidelineMagazine.load(eq(stored("msg1")), sidelined.capture())).thenReturn(true);
+
+        task(throwingHandler(Collections.emptySet())).run();
+
+        final Envelope<String> envelope = EnvelopeAttributes.toEnvelope(sidelined.getValue(), "msg1");
+        assertEquals(1, envelope.getAttempt());
+        assertTrue(envelope.getLastError().startsWith(IgnisMetrics.REASON_EXCEPTION + ": "),
+                envelope.getLastError());
+    }
+
+    @Test
+    void stoppingConsumerClaimsNothing() {
+        stoppingTask(handler(true), () -> true).run();
+        verify(magazine, never()).fire();
+    }
+
+    @Test
+    void handlerInterruptedByShutdownIsRequeuedUnchangedNotSidelined() {
+        final MagazineAttributes attributes = EnvelopeAttributes.forPublish("order-1", null);
+        when(magazine.fire())
+                .thenReturn(new MagazineData<>(stored("msg1"), 1, 0, "TEST_QUEUE", attributes))
+                .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
+        when(magazine.reload(eq(stored("msg1")), same(attributes))).thenReturn(true);
+        final boolean[] stopping = {false};
+
+        stoppingTask(new TestMessageHandler() {
+            @Override
+            public boolean handleEnvelope(final Envelope<String> envelope) throws InterruptedException {
+                stopping[0] = true;
+                throw new InterruptedException("shutdown");
+            }
+        }, () -> stopping[0]).run();
+
+        verify(magazine, times(1)).reload(eq(stored("msg1")), same(attributes));
+        verify(magazine, times(1)).delete(any());
+        verify(sidelineMagazine, never()).load(any(), any());
+        assertTrue(Thread.interrupted(), "interrupt status is restored");
+    }
+
+    @Test
+    void messageAtItsAttemptLimitGoesToTheDeadStoreNotTheSideline() {
+        firesThen("msg1");
+        final Magazine<String> dead = mock(Magazine.class);
+        when(dead.load(eq(stored("msg1")), any())).thenReturn(true);
+
+        new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, dead, 1), handler(false),
+                new ObjectMapper(), String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
+                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false).run();
+
+        verify(dead, times(1)).load(eq(stored("msg1")), any());
+        verify(sidelineMagazine, never()).load(any(), any());
+        verify(magazine, times(1)).delete(any());
+    }
+
+    private MagazineConsumerTask<String> stoppingTask(final MessageHandler<String> handler,
+                                                     final java.util.function.BooleanSupplier stopping) {
+        return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
+                String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS,
+                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()),
+                stopping);
+    }
+
     private static int messagesRetired(final Magazine<String> magazine) {
         final ArgumentCaptor<Collection<MagazineData<String>>> batches =
                 ArgumentCaptor.forClass(Collection.class);
@@ -793,25 +904,25 @@ class MagazineConsumerTaskTest {
 
     private MagazineConsumerTask<String> batchTask(final MessageHandler<String> handler,
                                                    final int maxBatchSize, final int maxWaitSeconds) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+        return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 String.class, BatchingConfig.builder()
                 .maxBatchSize(maxBatchSize).maxWaitTimeInSecs(maxWaitSeconds).build(),
-                Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()));
+                Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false);
     }
 
     private MagazineConsumerTask<String> batchTask(final MessageHandler<String> handler,
                                                    final int maxBatchSize, final int maxWaitSeconds,
                                                    final long runBudgetMillis) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+        return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 String.class, BatchingConfig.builder()
                 .maxBatchSize(maxBatchSize).maxWaitTimeInSecs(maxWaitSeconds).build(), runBudgetMillis,
-                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()));
+                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false);
     }
 
     private MagazineConsumerTask<Integer> integerBatchTask(final MessageHandler<Integer> handler) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+        return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 Integer.class, BatchingConfig.builder().maxBatchSize(2).maxWaitTimeInSecs(1).build(),
-                Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()));
+                Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false);
     }
 
     private static MessageHandler<Integer> rejectingIntegerHandler() {
@@ -844,9 +955,9 @@ class MagazineConsumerTaskTest {
     private <T> MagazineConsumerTask<T> selfSidelinedTask(final Magazine<String> selfSidelining,
                                                           final MessageHandler<T> handler,
                                                           final Class<T> clazz) {
-        return new MagazineConsumerTask<>(selfSidelining, selfSidelining, handler, new ObjectMapper(),
+        return new MagazineConsumerTask<>(selfSidelining, new FailedMessageRouter(selfSidelining, null, 0), handler, new ObjectMapper(),
                 clazz, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()));
+                HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false);
     }
 
     private void firesThen(final String message) {
@@ -856,15 +967,15 @@ class MagazineConsumerTaskTest {
     }
 
     private MagazineConsumerTask<String> consumer(final PollBackoff backoff) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler(true), new ObjectMapper(),
+        return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler(true), new ObjectMapper(),
                 String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS,
-                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, backoff);
+                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, backoff, () -> false);
     }
 
     private MagazineConsumerTask<String> task(final MessageHandler<String> handler) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+        return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS,
-                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()));
+                handlerExecutor, HANDLER_TIMEOUT_IN_MS, meters, new PollBackoff(ConsumerConfig.builder().build()), () -> false);
     }
 
     /**

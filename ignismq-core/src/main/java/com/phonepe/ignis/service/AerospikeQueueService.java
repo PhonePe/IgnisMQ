@@ -29,6 +29,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Expiry;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.github.rholder.retry.*;
+import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.exception.ErrorCode;
@@ -65,6 +66,8 @@ public final class AerospikeQueueService implements QueueService {
     private static final String HANDLER_TIMEOUT_BIN = "handlerTimeout";
     private static final String MAX_BATCH_SIZE = "maxBatchSize";
     private static final String MAX_WAIT_TIME = "maxWaitTime";
+    private static final String QUEUE_TYPE_BIN = "queueType";
+    private static final String MAX_ATTEMPTS_BIN = "maxAttempts";
     private static final String SET_FORMAT = "%s_%s_ignis_queues";
     private static final String STATS_SET_FORMAT = "%s_%s_ignis_stats";
     private static final String STATS_KEY_PREFIX = "queue_depth_";
@@ -161,6 +164,8 @@ public final class AerospikeQueueService implements QueueService {
                 binList.add(new Bin(CREATED_AT_BIN, entity.getCreatedAt()));
                 binList.add(new Bin(SWEEP_DURATION_BIN, entity.getSweepDuration()));
                 binList.add(new Bin(HANDLER_TIMEOUT_BIN, entity.getHandlerTimeout()));
+                binList.add(new Bin(QUEUE_TYPE_BIN, entity.type().name()));
+                binList.add(new Bin(MAX_ATTEMPTS_BIN, entity.getMaxAttempts()));
                 if (Objects.nonNull(entity.getBatchingConfig())) {
                     binList.add(new Bin(MAX_BATCH_SIZE, entity.getBatchingConfig().getMaxBatchSize()));
                     binList.add(new Bin(MAX_WAIT_TIME, entity.getBatchingConfig().getMaxWaitTimeInSecs()));
@@ -424,7 +429,13 @@ public final class AerospikeQueueService implements QueueService {
                 .sweepDuration(record.getLong(SWEEP_DURATION_BIN))
                 .handlerTimeout(record.getLong(HANDLER_TIMEOUT_BIN))
                 .batchingConfig(batchingConfig)
+                .queueType(queueType(record.getString(QUEUE_TYPE_BIN)))
+                .maxAttempts(record.getInt(MAX_ATTEMPTS_BIN))
                 .build();
+    }
+
+    private static QueueType queueType(final String stored) {
+        return Objects.isNull(stored) ? QueueType.EPHEMERAL : QueueType.valueOf(stored);
     }
 
     private WritePolicy createWritePolicy(final int ttl) {

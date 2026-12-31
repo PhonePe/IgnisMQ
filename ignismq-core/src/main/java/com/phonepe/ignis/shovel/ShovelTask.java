@@ -21,6 +21,7 @@ import com.phonepe.ignis.metric.QueueMeters;
 import com.phonepe.ignis.scheduler.IgnisSchedulerCommands;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.magazine.Magazine;
+import com.phonepe.magazine.entity.MagazineAttributes;
 import com.phonepe.magazine.entity.MagazineData;
 import com.phonepe.magazine.exception.ErrorCode;
 import com.phonepe.magazine.exception.MagazineException;
@@ -59,11 +60,10 @@ public final class ShovelTask implements Runnable {
         String outcome = IgnisMetrics.SUCCESS;
         try {
             log.debug("Created shovel task for queue '{}'", magazine.getMagazineIdentifier());
-            Stream.generate(this::fireFromMagazine)
+            Stream.generate(() -> stopping() ? null : fireFromMagazine())
                     .takeWhile(Objects::nonNull)
                     .forEach(magazineData -> {
-                        final String message = magazineData.getData();
-                        if (transferred(message)) {
+                        if (transferred(magazineData.getData(), magazineData.getAttributes())) {
                             meters.shovelMoved();
                             sidelineMagazine.delete(magazineData);
                         } else {
@@ -85,6 +85,10 @@ public final class ShovelTask implements Runnable {
         } finally {
             meters.recordShovel(System.nanoTime() - startNanos, outcome);
         }
+    }
+
+    private boolean stopping() {
+        return Objects.nonNull(scheduler) && scheduler.isStopped();
     }
 
     private MagazineData<String> fireFromMagazine() {
@@ -127,24 +131,24 @@ public final class ShovelTask implements Runnable {
      * @return true when a copy of the message is safely stored somewhere and the source record fired
      *         out of the sideline can therefore be deleted. A null payload is nothing to preserve.
      */
-    private boolean transferred(final String message) {
+    private boolean transferred(final String message, final MagazineAttributes attributes) {
         if (Objects.isNull(message)) {
             return true;
         }
         try {
-            if (magazine.load(message)) {
+            if (magazine.load(message, attributes)) {
                 return true;
             }
             log.warn("Non success response, reloading the message '{}' to sideline magazine...", message);
         } catch (Exception e) {
             log.error("Exception loading the message into the main magazine, reloading to sideline magazine", e);
         }
-        return reloadMessage(message);
+        return reloadMessage(message, attributes);
     }
 
-    private boolean reloadMessage(final String message) {
+    private boolean reloadMessage(final String message, final MagazineAttributes attributes) {
         try {
-            return sidelineMagazine.reload(message);
+            return sidelineMagazine.reload(message, attributes);
         } catch (Exception e) {
             log.error("Exception reloading the message '{}' to the sideline magazine", message, e);
             return false;

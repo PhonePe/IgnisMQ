@@ -35,5 +35,7 @@ public record QueueSummary(String name,
                            Integer shovelIntervalSeconds,
                            Integer maxBatchSize,
                            Integer maxWaitTimeSeconds,
-                           String messageHandlerType) {
+                           String messageHandlerType,
+                           String queueType,
+                           int maxAttempts) {
 }

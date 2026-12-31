@@ -12,11 +12,16 @@ The primary interface for interacting with a queue. Generic parameter `M` is the
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
-| `publish` | `boolean publish(M message) throws JsonProcessingException` | Serializes the message to JSON and loads it into the Magazine. Returns `true` on success. |
-| `getUnconsumedCount` | `long getUnconsumedCount()` | Returns `publishedCount - consumedCount`, floored at `0`. |
+| `publish` | `boolean publish(M message) throws JsonProcessingException` | Serializes the message to JSON and stores it with a generated id. Returns `true` on success. |
+| `publish` | `boolean publish(Message<M> message) throws JsonProcessingException` | Same, with an optional caller-supplied `id` (e.g. a business key, for idempotency) and `headers`. |
+| `getDeadMessageCount` | `long getDeadMessageCount()` | Messages that reached `maxAttempts`; `0` for a queue without a limit. |
+| `peekDeadMessages` | `List<Envelope<M>> peekDeadMessages(int limit) throws JsonProcessingException` | Up to `limit` dead messages with their id, attempt and last error, without removing them. |
+| `replayDeadMessages` | `int replayDeadMessages(int count)` | Moves up to `count` dead messages back to the queue with `attempt` reset to 0. Returns how many moved. |
+| `purgeDeadMessages` | `int purgeDeadMessages()` | Deletes every dead message. Returns how many. |
+| `getPendingMessageCount` | `long getPendingMessageCount()` | Returns `publishedCount - consumedCount`, floored at `0`. |
 | `getMetaData` | `QueueMetaData getMetaData()` | Returns a snapshot of published, consumed, sidelined, and shovelled counts. |
 | `getShardDepths` | `List<ShardDepth> getShardDepths()` | The same published and consumed counts split by shard of the main magazine, ordered by shard index. Publishing picks a shard at random, so an even spread is expected; a shard far above the others is one whose consumers are behind. |
-| `shovel` | `void shovel(int concurrency)` | Triggers a one-shot shovel operation with auto-delete enabled. |
+| `shovelSidelinedMessages` | `void shovelSidelinedMessages(int concurrency)` | Triggers a one-shot shovel operation with auto-delete enabled. |
 
 ---
 
@@ -33,7 +38,9 @@ Central manager for all queue lifecycle operations.
     `IgnisMQManager` no longer implements Dropwizard's `Managed` either — core has no Dropwizard
     dependency at any scope. `ignismq-dw-bundle` adapts the lifecycle instead.
 
-`stop()` shuts down the control, worker and handler pools, cancels the queue-refresh watcher, and
+`stop()` first **drains**: consumers and shovels stop claiming, and in-flight messages may finish
+for up to `drainTimeoutMs` (default 10 s). Anything still running is then interrupted and put back
+on the main queue unchanged. It then shuts down the control, worker and handler pools, cancels the queue-refresh watcher, and
 — **only when the manager created the storage client itself** — closes that client. If you passed your own `StorageClient` to the constructor, you retain
 ownership of it and are responsible for closing it. `stop()` is safe to call more than once, and
 safe to call when `start()` never ran.
@@ -244,7 +251,37 @@ User-implemented interface for processing messages consumed from a queue.
 |--------|-----------|-------------|
 | `handle` (single) | `boolean handle(M message) throws Exception` | Called for each message on a queue with **no** `batchingConfig`. Return `true` to mark as consumed, `false` to sideline it. |
 | `handle` (batch) | `boolean handle(List<M> messages) throws Exception` | Called for each flushed batch on a queue **with** a `batchingConfig`. Return `true` to mark all as consumed, `false` to sideline **all** of them. |
+| `handleEnvelope` | `default boolean handleEnvelope(Envelope<M> envelope) throws Exception` | What ignisMQ actually calls in single-message mode. Default: `handle(envelope.getPayload())`. Override to read the id, attempt count or headers. |
+| `handleEnvelopes` | `default boolean handleEnvelopes(List<Envelope<M>> envelopes) throws Exception` | What ignisMQ calls in batch mode. Default: `handle(payloads)`. **If you override one envelope method, override both.** |
 | `getIgnorableExceptions` | `Set<Class<?>> getIgnorableExceptions()` | Returns exception types that should **not** cause sidelining. When a thrown exception matches one of these types, the message is deleted instead of sidelined. |
+
+---
+
+## Message<M\>
+
+Input to `IQueue.publish(Message<M>)`. Build with `Message.of(payload)` or `Message.<M>builder()`.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `String` | Optional. Generated (time-ordered UUID) when null. A business key keeps the same id across publisher retries. |
+| `headers` | `Map<String, String>` | Optional, e.g. trace or tenant ids. Not stored when empty. |
+| `payload` | `M` | The message. |
+
+---
+
+## Envelope<M\>
+
+What a handler receives through `handleEnvelope` / `handleEnvelopes`. Every field is set by ignisMQ.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `String` | Message id; use it as the idempotency key. `null` for messages published before 2.2. |
+| `publishedAt` | `Long` | Epoch ms of publish. `null` for messages published before 2.2. |
+| `attempt` | `int` | Failed deliveries so far (sidelined, or abandoned by a crashed consumer). A shutdown interruption does not count. |
+| `headers` | `Map<String, String>` | As published. |
+| `sidelinedAt` | `Long` | Epoch ms of the last move to the sideline, else `null`. |
+| `lastError` | `String` | Why it was last sidelined: `rejected` (handler returned false), `ABANDONED`, or `<reason>: <exception class>: <message>` (≤ 256 chars). |
+| `payload` | `M` | The message. |
 
 ---
 
@@ -263,8 +300,10 @@ Request object for creating a new queue via `IgnisMQManager.createQueue()`.
 |-------|------|---------|-------------|-------------|
 | `name` | `String` | — | `@NotBlank` | Unique queue name. |
 | `shards` | `Integer` | `8` | `@Min(1) @Max(512)` | Shards for the underlying Magazine. Fixed once the queue exists. |
-| `messageExpiry` | `TimeToLive` | 2 days | Must be valid | TTL for individual messages. |
-| `queueExpiry` | `TimeToLive` | 2 days | Must be valid | TTL for the queue itself. |
+| `maxAttempts` | `int` | `5` | `>= 1` or `-1` (unlimited) | Failed deliveries before a message moves to the dead store. |
+| `queueType` | `QueueType` | `EPHEMERAL` | Fixed at creation | `EPHEMERAL` expires after `queueExpiry`; `PERSISTENT` lives until deleted. |
+| `messageExpiry` | `TimeToLive` | 2 days | Must be valid; `never()` only for persistent | TTL for individual messages. |
+| `queueExpiry` | `TimeToLive` | 2 days (ephemeral) | Ephemeral only; must be unset for persistent | TTL for the queue itself. |
 | `concurrency` | `int` | — | `@Min(1) @Max(100)` | Number of consumer **tasks** scheduled on the shared worker pool. A target share of `workerThreads`, not dedicated threads. |
 | `messageHandlerType` | `String` | — | `@NotNull` | Key into the handler map registered via `initialiseMessageHandlers`. **Its JSON property is `messageHandler`, not `messageHandlerType`** — the builder and the wire name differ. |
 | `shovelConfig` | `ShovelConfig` | `null` | `@Valid`, optional | If provided, enables periodic shoveling. |
@@ -273,7 +312,7 @@ Request object for creating a new queue via `IgnisMQManager.createQueue()`.
 | `batchingConfig` | `BatchingConfig` | `null` | `@Valid`, optional | If `null`, single-message mode is used. If set, enables batch consumption. |
 
 > [!IMPORTANT]
-> Validation requires `queueExpiry >= messageExpiry`. Both `queueExpiry` and `messageExpiry` must resolve to valid durations within the allowed maximum.
+> Ephemeral queues require `queueExpiry >= messageExpiry`, both finite. Persistent queues must not set `queueExpiry` and may use `TimeToLive.never()` for `messageExpiry`. Finite durations must be within the allowed maximum (1 year).
 
 ---
 

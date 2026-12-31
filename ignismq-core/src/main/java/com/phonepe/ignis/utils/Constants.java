@@ -69,6 +69,9 @@ public class Constants {
     public static final int REFRESH_INTERVAL_IN_MS = 5 * 60 * 1000; // 5 minutes
     public static final int MAX_CONSUMERS_ALLOWED = 100;
     public static final int TTL_FACTOR_FOR_QUEUE_EXPIRY = 2;
+    public static final int NEVER_EXPIRE = -1;
+    public static final int DEFAULT_MAX_ATTEMPTS = 5;
+    public static final int UNLIMITED_ATTEMPTS = -1;
 
     public static final int SCHEDULER_BASE_THREADS = 2;
     /**
@@ -79,6 +82,7 @@ public class Constants {
     public static final int DEFAULT_WORKER_THREADS = 256;
     public static final int SCHEDULER_CONTROL_THREADS = 4;
     public static final long SCHEDULER_SHUTDOWN_GRACE_IN_MS = 10_000L;
+    public static final long DEFAULT_DRAIN_TIMEOUT_IN_MS = 10_000L;
 
     public static final long CONSUMER_RUN_BUDGET_IN_MS = 30_000L;
     // Poll pause after a transient storage failure, in consumer ticks (DELAY_PERIOD_IN_MS).

@@ -285,7 +285,7 @@ public final class IgnisMQService {
                 positiveOrNull(entity.getShovelTimeIntervalInSecs()),
                 Objects.isNull(entity.getBatchingConfig()) ? null : entity.getBatchingConfig().getMaxBatchSize(),
                 Objects.isNull(entity.getBatchingConfig()) ? null : entity.getBatchingConfig().getMaxWaitTimeInSecs(),
-                entity.getMessageHandlerType());
+                entity.getMessageHandlerType(), entity.type().name());
     }
 
     private static Integer positiveOrNull(final int value) {

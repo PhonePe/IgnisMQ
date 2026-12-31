@@ -25,6 +25,7 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public class ErrorMessage {
     public static final String QUEUE_EXPIRY_VALIDATION_MESSAGE
-            = "Expiry must be less than allowed expiry and Queue expiry cannot be less than message expiry";
+            = "Expiry must be less than allowed expiry and Queue expiry cannot be less than message expiry. "
+            + "A persistent queue must not set a queue expiry";
     public static final String MESSAGE_HANDLER_NOT_REGISTERED = "Message Handler not registered for the specified type in queue request.";
 }

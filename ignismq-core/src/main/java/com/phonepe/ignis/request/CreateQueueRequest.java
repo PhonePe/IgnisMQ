@@ -19,6 +19,7 @@ package com.phonepe.ignis.request;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.common.TimeToLive;
 import com.phonepe.ignis.common.TimeUnit;
 import com.phonepe.ignis.config.BatchingConfig;
@@ -63,6 +64,8 @@ public class CreateQueueRequest {
     private final int handlerTimeoutInMins;
     @Valid
     private final BatchingConfig batchingConfig;
+    @NotNull
+    private final QueueType queueType;
 
     @Builder
     @JsonCreator
@@ -75,11 +78,14 @@ public class CreateQueueRequest {
                               @JsonProperty("shovelConfig") final ShovelConfig shovelConfig,
                               @JsonProperty("sweepDurationInMins") final Integer sweepDurationInMins,
                               @JsonProperty("handlerTimeoutInMins") final Integer handlerTimeoutInMins,
-                              @JsonProperty("batchingConfig") final BatchingConfig batchingConfig) {
+                              @JsonProperty("batchingConfig") final BatchingConfig batchingConfig,
+                              @JsonProperty("queueType") final QueueType queueType) {
         this.name = name;
         this.shards = Objects.nonNull(shards) ? shards : Constants.DEFAULT_SHARDS;
         this.messageExpiry = Objects.nonNull(messageExpiry) ? messageExpiry : getDefaultTimeToLive();
-        this.queueExpiry = Objects.nonNull(queueExpiry) ? queueExpiry : getDefaultTimeToLive();
+        this.queueType = QueueType.orDefault(queueType);
+        this.queueExpiry = Objects.nonNull(queueExpiry) || this.queueType == QueueType.PERSISTENT
+                ? queueExpiry : getDefaultTimeToLive();
         this.concurrency = concurrency;
         this.messageHandlerType = messageHandlerType;
         this.shovelConfig = shovelConfig;
@@ -100,8 +106,19 @@ public class CreateQueueRequest {
     @AssertTrue(message = ErrorMessage.QUEUE_EXPIRY_VALIDATION_MESSAGE)
     @JsonIgnore
     public boolean isValid() {
-        return queueExpiry.isValid()
-                && messageExpiry.isValid()
+        if (!messageExpiry.isValid()) {
+            return false;
+        }
+        if (queueType == QueueType.PERSISTENT) {
+            return Objects.isNull(queueExpiry);
+        }
+        return Objects.nonNull(queueExpiry)
+                && queueExpiry.isValid()
                 && queueExpiry.toSeconds() >= messageExpiry.toSeconds();
+    }
+
+    @JsonIgnore
+    public int queueExpirySeconds() {
+        return queueType == QueueType.PERSISTENT ? Constants.NEVER_EXPIRE : queueExpiry.toSeconds();
     }
 }

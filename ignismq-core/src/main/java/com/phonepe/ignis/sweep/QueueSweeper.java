@@ -334,7 +334,7 @@ public final class QueueSweeper {
     private BaseMagazineStorage<String> buildStorage(final QueueEntity queueEntity) {
         return target.storage().accept(new MagazineStorageVisitor(
                 target.clientId(), queueEntity.getMessageExpiry(),
-                queueEntity.getQueueExpiry() * Constants.TTL_FACTOR_FOR_QUEUE_EXPIRY,
+                queueEntity.metaDataTtl(),
                 target.client(), queueEntity.getShards(), target.farmId(), metrics.transientStorageRegistry(),
                 queueEntity.getSweepDuration(), magazineConfig));
     }

@@ -263,8 +263,9 @@ Request object for creating a new queue via `IgnisMQManager.createQueue()`.
 |-------|------|---------|-------------|-------------|
 | `name` | `String` | — | `@NotBlank` | Unique queue name. |
 | `shards` | `Integer` | `8` | `@Min(1) @Max(512)` | Shards for the underlying Magazine. Fixed once the queue exists. |
+| `queueType` | `QueueType` | `EPHEMERAL` | Fixed at creation | `EPHEMERAL` expires after `queueExpiry`; `PERSISTENT` lives until deleted. |
 | `messageExpiry` | `TimeToLive` | 2 days | Must be valid | TTL for individual messages. |
-| `queueExpiry` | `TimeToLive` | 2 days | Must be valid | TTL for the queue itself. |
+| `queueExpiry` | `TimeToLive` | 2 days (ephemeral) | Ephemeral only; must be unset for persistent | TTL for the queue itself. |
 | `concurrency` | `int` | — | `@Min(1) @Max(100)` | Number of consumer **tasks** scheduled on the shared worker pool. A target share of `workerThreads`, not dedicated threads. |
 | `messageHandlerType` | `String` | — | `@NotNull` | Key into the handler map registered via `initialiseMessageHandlers`. **Its JSON property is `messageHandler`, not `messageHandlerType`** — the builder and the wire name differ. |
 | `shovelConfig` | `ShovelConfig` | `null` | `@Valid`, optional | If provided, enables periodic shoveling. |
@@ -273,7 +274,7 @@ Request object for creating a new queue via `IgnisMQManager.createQueue()`.
 | `batchingConfig` | `BatchingConfig` | `null` | `@Valid`, optional | If `null`, single-message mode is used. If set, enables batch consumption. |
 
 > [!IMPORTANT]
-> Validation requires `queueExpiry >= messageExpiry`. Both `queueExpiry` and `messageExpiry` must resolve to valid durations within the allowed maximum.
+> Ephemeral queues require `queueExpiry >= messageExpiry`. Persistent queues must not set `queueExpiry`. Durations must be within the allowed maximum (1 year).
 
 ---
 

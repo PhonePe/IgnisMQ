@@ -37,7 +37,7 @@ import java.time.Duration;
 public final class AerospikeTestContainer {
 
     public static final String NAMESPACE = "ignismq";
-    private static final String IMAGE = "aerospike/aerospike-server:6.2.0.7";
+    private static final String IMAGE = "aerospike/aerospike-server-enterprise:6.2.0.7";
     private static final int SERVICE_PORT = 3000;
 
     public static String host() {

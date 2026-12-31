@@ -23,10 +23,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableSet;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.common.MessageHandler;
+import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.common.ShardDepth;
 import com.phonepe.ignis.common.TimeToLive;
 import com.phonepe.ignis.common.TimeUnit;
 import com.phonepe.ignis.config.BatchingConfig;
+import com.phonepe.ignis.refresh.QueueRefresher;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.exception.ErrorCode;
 import com.phonepe.ignis.exception.IgnisMQException;
@@ -223,6 +225,35 @@ class IgnisMQManagerTest extends AerospikeTestBase {
         Assertions.assertEquals(2, queue.getNoOfConsumers());
         Assertions.assertEquals(2, ignisMQManager.getStoredQueue("QUEUE_1").orElseThrow().getConcurrency(),
                 "the new count is persisted, so every other instance adopts it on its next refresh");
+    }
+
+    @Test
+    void persistentQueueNeverExpires() throws Exception {
+        ignisMQManager.createQueue(CreateQueueRequest.builder()
+                .name("PERSISTENT_Q").concurrency(1).messageHandlerType(MESSAGE_HANDLER_TYPE)
+                .queueType(QueueType.PERSISTENT)
+                .messageExpiry(TimeToLive.builder().duration(5).timeUnit(TimeUnit.MINUTE).build())
+                .build());
+
+        Assertions.assertTrue(ignisMQManager.<String>getQueue("PERSISTENT_Q").publish("kept"));
+        final QueueEntity stored = ignisMQManager.getStoredQueue("PERSISTENT_Q").orElseThrow();
+        Assertions.assertEquals(QueueType.PERSISTENT, stored.getQueueType());
+        Assertions.assertEquals(Constants.NEVER_EXPIRE, stored.getQueueExpiry());
+        Assertions.assertEquals(Constants.NEVER_EXPIRE, stored.metaDataTtl());
+        Assertions.assertEquals(-1, aerospikeClient.get(null, new Key(AEROSPIKE_NAMESPACE,
+                String.format("%s_%s_ignis_queues", FARM_ID, CLIENT_ID), "PERSISTENT_Q")).getTimeToLive());
+
+        stored.setCreatedAt(0L);
+        Assertions.assertFalse(QueueRefresher.hasExpired(stored), "a persistent queue never expires");
+    }
+
+    @Test
+    void persistentQueueWithQueueExpiryIsRejected() {
+        assertIgnisError(ErrorCode.INVALID_REQUEST, () -> ignisMQManager.createQueue(CreateQueueRequest.builder()
+                .name("PERSISTENT_Q").concurrency(1).messageHandlerType(MESSAGE_HANDLER_TYPE)
+                .queueType(QueueType.PERSISTENT)
+                .queueExpiry(TimeToLive.builder().duration(5).timeUnit(TimeUnit.MINUTE).build())
+                .build()));
     }
 
     @Test

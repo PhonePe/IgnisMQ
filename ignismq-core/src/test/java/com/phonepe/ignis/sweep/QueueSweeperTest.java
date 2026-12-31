@@ -29,6 +29,7 @@ import com.phonepe.ignis.utils.Utils;
 import com.phonepe.magazine.Magazine;
 import com.phonepe.magazine.entity.MagazineData;
 import com.phonepe.magazine.entity.MagazineScope;
+import com.phonepe.magazine.entity.MagazineSettings;
 import com.phonepe.magazine.exception.ErrorCode;
 import com.phonepe.magazine.exception.MagazineException;
 import com.phonepe.magazine.impl.aerospike.AerospikeStorage;
@@ -81,9 +82,11 @@ class QueueSweeperTest extends AerospikeTestBase {
                         .shards(1)
                         .recordTtl(300)
                         .metaDataTtl(600)
-                        .fireHistoryEnabled(true)
-                        .fireHistoryWindowSeconds(1)
-                        .fireHistoryEntries(Constants.FIRE_HISTORY_ENTRIES)
+                        .settings(MagazineSettings.builder()
+                                .fireHistoryEnabled(true)
+                                .fireHistoryWindowSeconds(1)
+                                .fireHistoryEntries(Constants.FIRE_HISTORY_ENTRIES)
+                                .build())
                         .build())
                 .aerospikeClient(aerospikeClient)
                 .enableDeDupe(false)

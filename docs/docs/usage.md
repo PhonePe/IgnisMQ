@@ -685,6 +685,25 @@ log.info("Publish mean: {} ms", publishTimer.mean(TimeUnit.MILLISECONDS));
 
 IgnisMQ uses time-to-live (TTL) values to manage the lifecycle of messages and queues.
 
+### Queue types
+
+| `queueType` | Lives | `queueExpiry` |
+|---|---|---|
+| `EPHEMERAL` (default) | Until `queueExpiry` | Required (default 2 days), &ge; `messageExpiry` |
+| `PERSISTENT` | Until deleted | Must not be set |
+
+```java
+manager.createQueue(CreateQueueRequest.builder()
+        .name("payment-events")
+        .queueType(QueueType.PERSISTENT)
+        .messageExpiry(new TimeToLive(TimeUnit.DAY, 7))
+        .concurrency(4)
+        .messageHandlerType("payment-handler")
+        .build());
+```
+
+A persistent queue's definition and bookkeeping never expire.
+
 ### TTL Configuration
 
 ```java
@@ -712,6 +731,8 @@ manager.createQueue(CreateQueueRequest.builder()
 | `DAY` | `new TimeToLive(TimeUnit.DAY, 7)` | 604,800 |
 
 ### TTL Rules and Behavior
+
+These rules apply to **ephemeral** queues; a persistent queue never expires.
 
 - **Queue metadata** is stored with TTL = `queueExpiry × 2`. This ensures metadata outlives both the queue and its messages to prevent Magazine identifier clashes.
 - **Validation**: `queueExpiry` must be ≥ `messageExpiry`. This is enforced at creation time.

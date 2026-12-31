@@ -31,7 +31,8 @@ Defines all properties of a queue at creation time.
 | `name`               | `String`         | *(required)*         | `@NotBlank`                  | Unique queue name.                                                                                   |
 | `shards`             | `Integer`        | `8`                  | `@Min(1)` `@Max(512)`       | Shards the queue is partitioned into. Fixed once the queue exists.                                   |
 | `messageExpiry`      | `TimeToLive`     | 2 days               | Must convert to &le; 31,536,000 s | How long an individual message is retained before expiring.                                           |
-| `queueExpiry`        | `TimeToLive`     | 2 days               | Must be &ge; `messageExpiry` | How long queue metadata is retained. Must be greater than or equal to `messageExpiry`.               |
+| `queueType`          | `QueueType`      | `EPHEMERAL`          | Fixed at creation            | `EPHEMERAL`: expires after `queueExpiry`. `PERSISTENT`: lives until deleted; must not set `queueExpiry`. |
+| `queueExpiry`        | `TimeToLive`     | 2 days (ephemeral); none (persistent) | Ephemeral: &ge; `messageExpiry`. Persistent: must be unset | How long an ephemeral queue lives.               |
 | `concurrency`        | `int`            | *(required)*         | `@Min(1)` `@Max(100)`       | Consumers for this queue, in **this** process. A target share of `workerThreads`, not dedicated threads. |
 | `messageHandlerType` | `String`         | *(required)*         | `@NotNull`                   | Identifier used to look up the registered `MessageHandler` for this queue.                           |
 | `shovelConfig`       | `ShovelConfig`   | `null` *(disabled)*  | —                            | If set, enables the shovelling process for retrying failed messages. See [ShovelConfig](#shovelconfig). |
@@ -103,7 +104,8 @@ IgnisMQSettings.builder()
 
 ### Validation Rules
 
-- `queueExpiry` &ge; `messageExpiry` — the queue must live at least as long as its messages.
+- **Ephemeral:** `queueExpiry` &ge; `messageExpiry` — the queue must live at least as long as its messages.
+- **Persistent:** `queueExpiry` must not be set.
 - Both `messageExpiry` and `queueExpiry` must convert to &le; **31,536,000 seconds** (1 year) via `toSeconds()`.
 
 ---
@@ -290,7 +292,8 @@ manager.createQueue(request);
 ```
 
 !!! warning "Expiry Constraint"
-    `queueExpiry` must always be greater than or equal to `messageExpiry`. Violating this will cause a validation error at queue creation time.
+    For an `EPHEMERAL` queue, `queueExpiry` must be greater than or equal to `messageExpiry`. A
+    `PERSISTENT` queue must not set `queueExpiry`. Violations fail at queue creation time.
 
 !!! tip "Choosing Shard Count"
     The number of shards determines the maximum parallelism across your cluster. A good starting point is `number_of_instances * concurrency`. You can go higher but cannot change it after queue creation.

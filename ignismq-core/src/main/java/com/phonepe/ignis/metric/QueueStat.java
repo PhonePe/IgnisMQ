@@ -16,6 +16,7 @@
 
 package com.phonepe.ignis.metric;
 
+import com.phonepe.ignis.common.Backpressure;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -36,4 +37,17 @@ public class QueueStat {
     private long unConsumed;
     private long sidelined;
     private long shovelled;
+    private long dead;
+    /** Seconds; null when unknown. See {@link com.phonepe.ignis.common.QueueLag}. */
+    private Long lag;
+    private Long sidelinedLag;
+    private Long deadLag;
+    private Long expiryHeadroom;
+    /** The queue's limit as the leader last read it; null = none. */
+    private Backpressure backpressure;
+
+    /** What a depth limit counts: everything still stored. */
+    public long depth() {
+        return unConsumed + sidelined + dead;
+    }
 }

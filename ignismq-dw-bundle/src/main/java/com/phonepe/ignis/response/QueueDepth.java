@@ -15,12 +15,21 @@
  */
 
 package com.phonepe.ignis.response;
+
+import com.phonepe.ignis.common.Backpressure;
+import com.phonepe.ignis.common.QueueLag;
+
 /**
- * Totals across every shard of a queue, main and sideline.
+ * Totals across every shard of a queue, main, sideline and dead; {@code lag} as in {@link QueueLag}.
+ * {@code backpressure} is what publish currently applies, from the leader's snapshot; null when the
+ * queue has no limit or is not in the snapshot yet.
  */
 public record QueueDepth(long published,
                          long consumed,
                          long unconsumed,
                          long sidelined,
-                         long shovelled) {
+                         long shovelled,
+                         long dead,
+                         QueueLag lag,
+                         Backpressure.State backpressure) {
 }

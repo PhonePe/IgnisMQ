@@ -16,13 +16,17 @@
 
 package com.phonepe.ignis.shovel;
 
+import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.metric.QueueMeters;
 import com.phonepe.magazine.Magazine;
 import com.phonepe.magazine.entity.MagazineData;
 import com.phonepe.magazine.exception.ErrorCode;
 import com.phonepe.magazine.exception.MagazineException;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -46,12 +50,12 @@ class ShovelTaskTest {
 
         when(sidelineMagazine.fire()).thenReturn(data1, data2)
                 .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
-        when(magazine.load(any())).thenReturn(true);
+        when(magazine.load(any(), any())).thenReturn(true);
 
         ShovelTask task = shovel(false);
         task.run();
 
-        verify(magazine, times(2)).load(any());
+        verify(magazine, times(2)).load(any(), any());
         verify(sidelineMagazine, times(2)).delete(any());
     }
 
@@ -61,14 +65,14 @@ class ShovelTaskTest {
 
         when(sidelineMagazine.fire()).thenReturn(data1)
                 .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
-        when(magazine.load("msg1")).thenReturn(false);
-        when(sidelineMagazine.reload("msg1")).thenReturn(true);
+        when(magazine.load(eq("msg1"), any())).thenReturn(false);
+        when(sidelineMagazine.reload(eq("msg1"), any())).thenReturn(true);
 
         ShovelTask task = shovel(false);
         task.run();
 
         // The reload put a fresh copy at the tail of the sideline, so the source record may go.
-        verify(sidelineMagazine, times(1)).reload("msg1");
+        verify(sidelineMagazine, times(1)).reload(eq("msg1"), any());
         verify(sidelineMagazine, times(1)).delete(data1);
     }
 
@@ -78,13 +82,13 @@ class ShovelTaskTest {
 
         when(sidelineMagazine.fire()).thenReturn(data1)
                 .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
-        when(magazine.load("msg1")).thenThrow(new RuntimeException("load failed"));
-        when(sidelineMagazine.reload("msg1")).thenReturn(true);
+        when(magazine.load(eq("msg1"), any())).thenThrow(new RuntimeException("load failed"));
+        when(sidelineMagazine.reload(eq("msg1"), any())).thenReturn(true);
 
         ShovelTask task = shovel(false);
         task.run();
 
-        verify(sidelineMagazine, times(1)).reload("msg1");
+        verify(sidelineMagazine, times(1)).reload(eq("msg1"), any());
         verify(sidelineMagazine, times(1)).delete(data1);
     }
 
@@ -99,13 +103,16 @@ class ShovelTaskTest {
 
         when(sidelineMagazine.fire()).thenReturn(data1)
                 .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
-        when(magazine.load("msg1")).thenReturn(false);
-        when(sidelineMagazine.reload("msg1")).thenReturn(false);
+        when(magazine.load(eq("msg1"), any())).thenReturn(false);
+        when(sidelineMagazine.reload(eq("msg1"), any())).thenReturn(false);
 
-        shovel(false).run();
+        final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        new ShovelTask(magazine, sidelineMagazine, false, null,
+                new QueueMeters(new IgnisMetrics(registry), "TEST_QUEUE")).run();
 
-        verify(sidelineMagazine, times(1)).reload("msg1");
+        verify(sidelineMagazine, times(1)).reload(eq("msg1"), any());
         verify(sidelineMagazine, never()).delete(any());
+        assertEquals(1.0, registry.get(IgnisMetrics.SHOVEL_FAILED).counter().count());
     }
 
     /**
@@ -118,8 +125,8 @@ class ShovelTaskTest {
 
         when(sidelineMagazine.fire()).thenReturn(data1)
                 .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
-        when(magazine.load("msg1")).thenThrow(new RuntimeException("load failed"));
-        when(sidelineMagazine.reload("msg1")).thenThrow(new RuntimeException("reload failed"));
+        when(magazine.load(eq("msg1"), any())).thenThrow(new RuntimeException("load failed"));
+        when(sidelineMagazine.reload(eq("msg1"), any())).thenThrow(new RuntimeException("reload failed"));
 
         shovel(false).run();
 
@@ -136,9 +143,9 @@ class ShovelTaskTest {
 
         when(sidelineMagazine.fire()).thenReturn(data1, data2)
                 .thenThrow(new MagazineException(ErrorCode.NOTHING_TO_FIRE, "nothing", null));
-        when(magazine.load("msg1")).thenThrow(new RuntimeException("load failed"));
-        when(sidelineMagazine.reload("msg1")).thenReturn(false);
-        when(magazine.load("msg2")).thenReturn(true);
+        when(magazine.load(eq("msg1"), any())).thenThrow(new RuntimeException("load failed"));
+        when(sidelineMagazine.reload(eq("msg1"), any())).thenReturn(false);
+        when(magazine.load(eq("msg2"), any())).thenReturn(true);
 
         shovel(false).run();
 
@@ -154,7 +161,7 @@ class ShovelTaskTest {
         ShovelTask task = shovel(false);
         task.run();
 
-        verify(magazine, never()).load(any());
+        verify(magazine, never()).load(any(), any());
     }
 
     @Test
@@ -167,7 +174,7 @@ class ShovelTaskTest {
         ShovelTask task = shovel(false);
         task.run();
 
-        verify(magazine, never()).load(any());
+        verify(magazine, never()).load(any(), any());
         verify(sidelineMagazine, times(1)).delete(nullData);
     }
 
@@ -178,7 +185,7 @@ class ShovelTaskTest {
         ShovelTask task = shovel(true);
         task.run();
 
-        verify(magazine, never()).load(any());
+        verify(magazine, never()).load(any(), any());
     }
 
     @Test
@@ -188,7 +195,7 @@ class ShovelTaskTest {
         ShovelTask task = shovel(false);
         task.run();
 
-        verify(magazine, never()).load(any());
+        verify(magazine, never()).load(any(), any());
     }
 
     @Test
@@ -199,7 +206,7 @@ class ShovelTaskTest {
         ShovelTask task = shovel(false);
         task.run();
 
-        verify(magazine, never()).load(any());
+        verify(magazine, never()).load(any(), any());
     }
 
     @Test
@@ -209,7 +216,7 @@ class ShovelTaskTest {
 
         shovel(false).run();
 
-        verify(magazine, never()).load(any());
+        verify(magazine, never()).load(any(), any());
         verify(sidelineMagazine, never()).delete(any());
     }
 

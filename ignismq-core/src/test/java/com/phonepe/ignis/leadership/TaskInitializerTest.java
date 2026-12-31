@@ -18,6 +18,7 @@ package com.phonepe.ignis.leadership;
 
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.config.MagazineConfig;
+import com.phonepe.ignis.config.SweeperConfig;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.scheduler.IgnisSchedulerCommands;
 import com.phonepe.ignis.service.AerospikeQueueService;
@@ -64,8 +65,10 @@ class TaskInitializerTest extends AerospikeTestBase {
     }
 
     @Test
-    void testConstants() {
-        assertEquals(15 * 60 * 1000, TaskInitializer.DELAY_FOR_SWEEPER_TASK);
+    void aSweeperPeriodBelowTheMinimumIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> new TaskInitializer(curatorFramework, queueService,
+                CLIENT_ID, storage, storageClient, FARM_ID, new IgnisMetrics(new SimpleMeterRegistry()), null, null,
+                MagazineConfig.builder().build(), SweeperConfig.builder().periodMs(59_000).build()));
     }
 
     @Test
@@ -161,13 +164,14 @@ class TaskInitializerTest extends AerospikeTestBase {
         final MagazineConfig magazineConfig = MagazineConfig.builder().build();
         assertThrows(NullPointerException.class,
                 () -> new TaskInitializer(curatorFramework, queueService, CLIENT_ID, storage, storageClient,
-                        FARM_ID, null, null, null, magazineConfig));
+                        FARM_ID, null, null, null, magazineConfig, SweeperConfig.builder().build()));
     }
 
     private TaskInitializer newTaskInitializer(final IgnisSchedulerCommands scheduler) {
         final TaskInitializer taskInitializer = new TaskInitializer(curatorFramework, queueService,
                 CLIENT_ID, storage, storageClient, FARM_ID,
-                new IgnisMetrics(new SimpleMeterRegistry()), scheduler, null, MagazineConfig.builder().build());
+                new IgnisMetrics(new SimpleMeterRegistry()), scheduler, null, MagazineConfig.builder().build(),
+                SweeperConfig.builder().build());
         taskInitializers.add(taskInitializer);
         return taskInitializer;
     }

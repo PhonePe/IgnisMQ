@@ -18,6 +18,7 @@ package com.phonepe.ignis.storage;
 
 import com.aerospike.client.IAerospikeClient;
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.utils.Utils;
@@ -46,6 +47,7 @@ public final class MagazineStorageVisitor implements StorageVisitor<BaseMagazine
     private final MeterRegistry meterRegistry;
     private final long sweepDurationInMillis;
     private final MagazineConfig config;
+    private final DeliveryProfile profile;
 
     @Override
     public BaseMagazineStorage<String> visit(final AerospikeStorage storage) {
@@ -58,18 +60,21 @@ public final class MagazineStorageVisitor implements StorageVisitor<BaseMagazine
                         .shards(shards)
                         .recordTtl(recordTtlInSeconds)
                         .metaDataTtl(metaDataTtlInSeconds)
-                        // Delivery-time watermarking: checkpoints are written from Magazine's own
-                        // active-shard refresh, so every magazine ignisMQ builds records them.
-                        .activeShardRefreshSeconds(config.getActiveShardRefreshSeconds())
-                        .activeShardRefreshJitterPercent(config.getActiveShardRefreshJitterPercent())
-                        .fireHistoryEnabled(config.isFireHistoryEnabled())
-                        .fireHistoryWindowSeconds(Utils.fireHistoryWindowSeconds(sweepDurationInMillis))
-                        .fireHistoryEntries(config.getFireHistoryEntries())
-                        .inFlightWriteWaitMs(config.getInFlightWriteWaitMs())
                         .retry(config.getRetry())
-                        // Creation-time only: Magazine persists the mode with a new magazine and an
-                        // existing one keeps its own, whatever is passed here.
-                        .settings(MagazineSettings.builder().metadataMode(config.getMetadataMode()).build())
+                        .durableDelete(config.isDurableDelete())
+                        .settings(MagazineSettings.builder()
+                                // Creation-time only: Magazine persists the mode with a new magazine
+                                // and an existing one keeps its own, whatever is passed here.
+                                .metadataMode(config.getMetadataMode())
+                                .activeShardRefreshSeconds(profile.getActiveShardRefreshSeconds())
+                                .activeShardRefreshJitterPercent(config.getActiveShardRefreshJitterPercent())
+                                // Delivery-time watermarking: checkpoints are written from Magazine's
+                                // own active-shard refresh, so every magazine ignisMQ builds records them.
+                                .fireHistoryEnabled(config.isFireHistoryEnabled())
+                                .fireHistoryWindowSeconds(Utils.fireHistoryWindowSeconds(sweepDurationInMillis))
+                                .fireHistoryEntries(config.getFireHistoryEntries())
+                                .inFlightWriteWaitMs(config.getInFlightWriteWaitMs())
+                                .build())
                         .build())
                 .aerospikeClient((IAerospikeClient) client.getClient())
                 .enableDeDupe(false)

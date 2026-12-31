@@ -60,7 +60,6 @@ public class Constants {
 
     public static final int INITIAL_DELAY_IN_MS = 1000; // 1 second
     public static final int WATCHER_INITIAL_DELAY_IN_MS = 60 * 1000; // 1 minute
-    public static final int DELAY_PERIOD_IN_MS = 1000; // 1 second
     public static final int SHOVEL_DELAY_IN_MS = 10 * 1000; // 10 seconds
     public static final int DEFAULT_DURATION_DAY = 2;
 
@@ -69,6 +68,12 @@ public class Constants {
     public static final int REFRESH_INTERVAL_IN_MS = 5 * 60 * 1000; // 5 minutes
     public static final int MAX_CONSUMERS_ALLOWED = 100;
     public static final int TTL_FACTOR_FOR_QUEUE_EXPIRY = 2;
+    public static final int NEVER_EXPIRE = -1;
+    public static final long DEFAULT_SWEEPER_PERIOD_IN_MS = 15 * 60 * 1000L;
+    public static final long DEFAULT_SWEEPER_INITIAL_DELAY_IN_MS = 10 * 60 * 1000L;
+    public static final long MIN_SWEEPER_PERIOD_IN_MS = 60 * 1000L;
+    public static final int DEFAULT_MAX_ATTEMPTS = 5;
+    public static final int UNLIMITED_ATTEMPTS = -1;
 
     public static final int SCHEDULER_BASE_THREADS = 2;
     /**
@@ -79,12 +84,12 @@ public class Constants {
     public static final int DEFAULT_WORKER_THREADS = 256;
     public static final int SCHEDULER_CONTROL_THREADS = 4;
     public static final long SCHEDULER_SHUTDOWN_GRACE_IN_MS = 10_000L;
+    public static final long DEFAULT_DRAIN_TIMEOUT_IN_MS = 10_000L;
 
     public static final long CONSUMER_RUN_BUDGET_IN_MS = 30_000L;
-    // Poll pause after a transient storage failure, in consumer ticks (DELAY_PERIOD_IN_MS).
+    // Poll pause after a transient storage failure, in poll periods of the queue's delivery profile.
     public static final int DEFAULT_BUSY_PAUSE_MIN_TICKS = 1;
     public static final int DEFAULT_BUSY_PAUSE_MAX_TICKS = 3;
-    public static final long DEFAULT_IDLE_MAX_PAUSE_IN_MS = 32_000L;
     public static final long BUSY_WARN_INTERVAL_IN_MS = 60_000L;
     // Bound on cause-chain walks, so a cyclic chain cannot loop.
     public static final int MAX_CAUSE_DEPTH = 5;

@@ -11,6 +11,18 @@ Magazine's.
 
 ## Alert on these
 
+### Queue health (persistent queues)
+
+| Alert | Rule (example) | Meaning |
+|---|---|---|
+| Consumers stuck or slow | `ignismq.queue.lag` > your SLA (e.g. 15 min) | The oldest waiting message has waited too long |
+| Messages about to expire | `ignismq.queue.expiry.headroom` < 1 day | Consume or raise capacity before data is lost |
+| Messages gave up | `ignismq.queue.dead` > 0, or `increase(ignismq.messages{outcome=dead})` > 0 | Inspect, then replay or purge dead messages |
+| Retries not happening | `ignismq.queue.sidelined.lag` > 2 × shovel interval | Shovel not configured, not running, or failing |
+| Shovel failing | `increase(ignismq.shovel.failed)` > 0 | Storage trouble moving sidelined messages |
+| Queue filling up | `increase(ignismq.publish.depth.warn)` > 0 | Past the backpressure warn threshold; publishes will soon be refused |
+| Publishes refused | `increase(ignismq.publish.rejected)` > 0 | At `maxDepth`: publishers get `QUEUE_FULL`. Consume faster, shovel/purge, or raise the limit |
+
 ### 1. Sweep failures — `ignismq.sweep{outcome=failure} > 0`
 
 **Severity: high.** The sweeper is the only thing that rescues messages claimed by a consumer that

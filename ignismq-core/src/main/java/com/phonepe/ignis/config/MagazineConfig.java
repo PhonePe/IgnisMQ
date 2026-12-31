@@ -17,9 +17,9 @@
 package com.phonepe.ignis.config;
 
 import com.phonepe.ignis.utils.Constants;
+import com.phonepe.magazine.entity.MagazineSettings;
 import com.phonepe.magazine.entity.MetadataMode;
 import com.phonepe.magazine.impl.aerospike.AerospikeRetryConfig;
-import com.phonepe.magazine.impl.aerospike.common.AerospikeConstants;
 import lombok.Builder;
 import lombok.Value;
 import lombok.extern.jackson.Jacksonized;
@@ -34,10 +34,7 @@ import lombok.extern.jackson.Jacksonized;
 public class MagazineConfig {
 
     @Builder.Default
-    int activeShardRefreshSeconds = AerospikeConstants.DEFAULT_REFRESH;
-
-    @Builder.Default
-    int activeShardRefreshJitterPercent = AerospikeConstants.DEFAULT_REFRESH_JITTER_PERCENT;
+    int activeShardRefreshJitterPercent = MagazineSettings.DEFAULT_ACTIVE_SHARD_REFRESH_JITTER_PERCENT;
 
     @Builder.Default
     boolean fireHistoryEnabled = true;
@@ -46,11 +43,15 @@ public class MagazineConfig {
     int fireHistoryEntries = Constants.FIRE_HISTORY_ENTRIES;
 
     @Builder.Default
-    long inFlightWriteWaitMs = AerospikeConstants.IN_FLIGHT_WRITE_WAIT_MS;
+    long inFlightWriteWaitMs = MagazineSettings.DEFAULT_IN_FLIGHT_WRITE_WAIT_MS;
 
     @Builder.Default
     AerospikeRetryConfig retry = new AerospikeRetryConfig();
 
     @Builder.Default
     MetadataMode metadataMode = MetadataMode.POINTERS_ONLY;
+
+    /** Deletes leave tombstones. Enterprise Edition only: set false on Community Edition. */
+    @Builder.Default
+    boolean durableDelete = true;
 }

@@ -41,7 +41,7 @@ public interface MagazineRegistry {
      */
     QueueMagazines find(String queueName);
 
-    /** A queue's main magazine and the sideline it spills into. */
-    record QueueMagazines(Magazine<String> main, Magazine<String> sideline) {
+    /** A queue's main magazine, its sideline, and its dead store (null when attempts are unlimited). */
+    record QueueMagazines(Magazine<String> main, Magazine<String> sideline, Magazine<String> dead) {
     }
 }

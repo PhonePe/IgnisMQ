@@ -36,7 +36,6 @@ class ConstantsTest {
         assertEquals(100, Constants.MAX_CONSUMERS_ALLOWED);
         assertEquals(2, Constants.TTL_FACTOR_FOR_QUEUE_EXPIRY);
         assertEquals(1000, Constants.INITIAL_DELAY_IN_MS);
-        assertEquals(1000, Constants.DELAY_PERIOD_IN_MS);
         assertEquals(10 * 1000, Constants.SHOVEL_DELAY_IN_MS);
         assertEquals(24 * 60 * 60, Constants.MAX_ALLOWED_SHOVEL_TIME_INTERVAL_IN_SECONDS);
         assertEquals(365 * 24 * 60 * 60, Constants.MAX_DURATION_ALLOWED_IN_SECONDS);

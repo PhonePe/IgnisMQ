@@ -79,7 +79,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
         messageHandlerMap.put("handler", new AbstractMap.SimpleEntry<>(String.class, new TestMessageHandler()));
         ignisMQManager.initialiseMessageHandlers(messageHandlerMap);
 
-        QueueStatGuage guage = new QueueStatGuage(ignisMQManager::getAllQueues);
+        QueueStatGuage guage = new QueueStatGuage(ignisMQManager::getAllQueues, Map::of);
         doReturn(Collections.emptyMap()).when(queueService).getQueues(true);
 
         var result = guage.get();
@@ -99,7 +99,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
         dbQueues.put("QUEUE_1", QueueEntity.builder().active(true).build());
         doReturn(dbQueues).when(queueService).getQueues(true);
 
-        QueueStatGuage guage = new QueueStatGuage(ignisMQManager::getAllQueues);
+        QueueStatGuage guage = new QueueStatGuage(ignisMQManager::getAllQueues, Map::of);
         var result = guage.get();
         assertNotNull(result);
         assertEquals(1, result.size());
@@ -110,7 +110,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
     void testAFailureIsThrownNotReportedAsEmpty() {
         final QueueStatGuage guage = new QueueStatGuage(() -> {
             throw new RuntimeException("error");
-        });
+        }, Map::of);
 
         assertThrows(RuntimeException.class, guage::get);
     }
@@ -123,7 +123,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
         final Map<String, IQueue<?>> held = Map.of("QUEUE_BROKEN", broken,
                 "QUEUE_OK", ignisMQManager.getQueue("QUEUE_OK"));
 
-        final var stats = new QueueStatGuage(() -> held).get();
+        final var stats = new QueueStatGuage(() -> held, Map::of).get();
 
         assertEquals(1, stats.size());
         assertEquals("QUEUE_OK", stats.get(0).getName());
@@ -133,7 +133,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
     void testNoReadableQueueThrowsSoThePreviousSnapshotIsKept() throws Exception {
         final MagazineQueue<?> broken = brokenQueue("QUEUE_BROKEN");
 
-        final QueueStatGuage guage = new QueueStatGuage(() -> Map.of("QUEUE_BROKEN", broken));
+        final QueueStatGuage guage = new QueueStatGuage(() -> Map.of("QUEUE_BROKEN", broken), Map::of);
         assertThrows(IllegalStateException.class, guage::get);
     }
 
@@ -143,7 +143,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
         ignisMQManager.initialiseMessageHandlers(messageHandlerMap);
         ignisMQManager.createQueue(RequestFactory.createQueueRequest(name, "handler"));
         final MagazineQueue<?> broken = spy((MagazineQueue<?>) ignisMQManager.getQueue(name));
-        doThrow(new IllegalStateException("aerospike blip")).when(broken).getMetaData();
+        doThrow(new IllegalStateException("aerospike blip")).when(broken).getMetaDataWithLag();
         return broken;
     }
 
@@ -156,12 +156,12 @@ class QueueStatGuageTest extends AerospikeTestBase {
         ignisMQManager.createQueue(RequestFactory.createQueueRequest("QUEUE_HELD", "handler"));
         clearInvocations(queueService);
 
-        assertEquals(1, new QueueStatGuage(ignisMQManager::getAllQueues).get().size());
+        assertEquals(1, new QueueStatGuage(ignisMQManager::getAllQueues, Map::of).get().size());
         verify(queueService, never()).getQueues(anyBoolean());
     }
 
     @Test
-    void testRefreshIssuesTwoMetadataBatchReadsPerQueue() throws Exception {
+    void testRefreshIssuesOneMetadataBatchReadPerStore() throws Exception {
         Map<String, Map.Entry<Class, MessageHandler>> messageHandlerMap = new HashMap<>();
         messageHandlerMap.put("handler", new AbstractMap.SimpleEntry<>(String.class, new TestMessageHandler()));
         ignisMQManager.initialiseMessageHandlers(messageHandlerMap);
@@ -171,12 +171,13 @@ class QueueStatGuageTest extends AerospikeTestBase {
         dbQueues.put("QUEUE_READS", QueueEntity.builder().active(true).build());
         doReturn(dbQueues).when(queueService).getQueues(true);
 
-        QueueStatGuage guage = new QueueStatGuage(ignisMQManager::getAllQueues);
+        QueueStatGuage guage = new QueueStatGuage(ignisMQManager::getAllQueues, Map::of);
         guage.get(); // warm active-shard discovery so it does not pollute the measured refresh
 
         final double before = metadataBatchReads();
         assertEquals(1, guage.get().size());
-        assertEquals(2.0, metadataBatchReads() - before, 0.0);
+        // main, sideline and dead stores; lag reuses these reads.
+        assertEquals(3.0, metadataBatchReads() - before, 0.0);
     }
 
     @Test
@@ -193,7 +194,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
         dbQueues.put("QUEUE_UNCONSUMED", QueueEntity.builder().active(true).build());
         doReturn(dbQueues).when(queueService).getQueues(true);
 
-        var stat = new QueueStatGuage(ignisMQManager::getAllQueues).get().get(0);
+        var stat = new QueueStatGuage(ignisMQManager::getAllQueues, Map::of).get().get(0);
         assertEquals(2L, stat.getPublished());
         assertEquals(2L, stat.getUnConsumed());
         assertEquals(stat.getPublished() - stat.getConsumed(), stat.getUnConsumed());
@@ -216,7 +217,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
         dbQueues.put("QUEUE_ACTIVE_FLAG", QueueEntity.builder().active(true).build());
         doReturn(dbQueues).when(queueService).getQueues(true);
 
-        var stat = new QueueStatGuage(ignisMQManager::getAllQueues).get().get(0);
+        var stat = new QueueStatGuage(ignisMQManager::getAllQueues, Map::of).get().get(0);
         assertTrue(stat.isActive(), "a queue the gauge reports on is active by construction");
     }
 

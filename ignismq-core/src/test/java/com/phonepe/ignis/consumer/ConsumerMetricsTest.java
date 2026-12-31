@@ -21,10 +21,12 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.config.BatchingConfig;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.metric.IgnisMetrics;
 import com.phonepe.ignis.metric.QueueMeters;
 import com.phonepe.ignis.scheduler.HandlerExecutor;
+import com.phonepe.ignis.storage.FailedMessageRouter;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.magazine.Magazine;
 import com.phonepe.magazine.entity.MagazineData;
@@ -89,7 +91,7 @@ class ConsumerMetricsTest {
     @DisplayName("a handler that rejects a message sidelines it as rejected")
     void rejectionIsTaggedAsRejected() {
         firesThen("msg");
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         task(handler(false)).run();
 
@@ -101,7 +103,7 @@ class ConsumerMetricsTest {
     @DisplayName("a handler that throws sidelines as exception, not as rejection")
     void anExceptionIsTaggedAsException() {
         firesThen("msg");
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         task(throwingHandler(new IllegalStateException("boom"))).run();
 
@@ -118,7 +120,7 @@ class ConsumerMetricsTest {
     @DisplayName("a handler that times out is counted as a timeout and sidelined as one")
     void aTimeoutIsCountedAndTagged() {
         firesThen("msg");
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         task(hangingHandler()).run();
 
@@ -138,7 +140,7 @@ class ConsumerMetricsTest {
     @DisplayName("a refused sideline is counted separately from a completed one")
     void aRefusedSidelineIsItsOwnReason() {
         firesThen("msg");
-        when(sidelineMagazine.load(any())).thenReturn(false);
+        when(sidelineMagazine.load(any(), any())).thenReturn(false);
 
         task(handler(false)).run();
 
@@ -151,7 +153,7 @@ class ConsumerMetricsTest {
     @DisplayName("a delivered message is counted by what finally happened to it")
     void messagesAreCountedByDisposition() {
         firesThen("msg");
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         task(handler(true)).run();
         assertEquals(1.0, messages(IgnisMetrics.ACKED));
@@ -252,11 +254,11 @@ class ConsumerMetricsTest {
         final Thread hog = occupy(full, release);
         try {
             firesThen("msg");
-            when(sidelineMagazine.load(any())).thenReturn(true);
+            when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
-            new MagazineConsumerTask<>(magazine, sidelineMagazine, handler(true), new ObjectMapper(),
+            new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler(true), new ObjectMapper(),
                     String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, full,
-                    HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build())).run();
+                    HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false).run();
 
             assertEquals(1.0, sidelined("saturated"));
             assertEquals(0.0, sidelined("rejected"));
@@ -280,7 +282,7 @@ class ConsumerMetricsTest {
     @DisplayName("a payload that will not deserialise is sidelined as unreadable, not as an exception")
     void anUnreadablePayloadIsSidelinedUnderItsOwnReason() {
         firesUnreadableThen();
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         integerTask(integerHandler()).run();
 
@@ -299,7 +301,7 @@ class ConsumerMetricsTest {
     @DisplayName("a handler that throws a Jackson exception is still an exception, not unreadable")
     void aHandlerThrowingAJacksonExceptionIsStillCountedAsAnException() {
         firesThen("msg");
-        when(sidelineMagazine.load(any())).thenReturn(true);
+        when(sidelineMagazine.load(any(), any())).thenReturn(true);
 
         task(jacksonThrowingHandler()).run();
 
@@ -322,7 +324,7 @@ class ConsumerMetricsTest {
 
         assertEquals(1.0, messages(IgnisMetrics.IGNORED));
         assertEquals(0.0, sidelined(IgnisMetrics.REASON_UNREADABLE));
-        verify(sidelineMagazine, never()).load(any());
+        verify(sidelineMagazine, never()).load(any(), any());
     }
 
     private Thread occupy(final HandlerExecutor executor, final CountDownLatch release)
@@ -384,9 +386,9 @@ class ConsumerMetricsTest {
      * fail at.
      */
     private MagazineConsumerTask<Integer> integerTask(final MessageHandler<Integer> handler) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+        return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 Integer.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()));
+                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false);
     }
 
     private static MessageHandler<Integer> integerHandler() {
@@ -469,10 +471,10 @@ class ConsumerMetricsTest {
 
     private MagazineConsumerTask<String> batchTask(final MessageHandler<String> handler,
                                                    final int maxBatchSize) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+        return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 String.class, BatchingConfig.builder().maxBatchSize(maxBatchSize)
                 .maxWaitTimeInSecs(1).build(), Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()));
+                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false);
     }
 
     /**
@@ -499,9 +501,9 @@ class ConsumerMetricsTest {
     }
 
     private MagazineConsumerTask<String> task(final MessageHandler<String> handler) {
-        return new MagazineConsumerTask<>(magazine, sidelineMagazine, handler, new ObjectMapper(),
+        return new MagazineConsumerTask<>(magazine, new FailedMessageRouter(sidelineMagazine, null, 0), handler, new ObjectMapper(),
                 String.class, null, Constants.CONSUMER_RUN_BUDGET_IN_MS, handlerExecutor,
-                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build()));
+                HANDLER_TIMEOUT_IN_MS, new QueueMeters(metrics, QUEUE), new PollBackoff(ConsumerConfig.builder().build(), DeliveryProfile.STANDARD), () -> false);
     }
 
     private static MessageHandler<String> handler(final boolean outcome) {

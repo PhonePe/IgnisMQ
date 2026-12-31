@@ -23,10 +23,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableSet;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.common.MessageHandler;
+import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.common.ShardDepth;
 import com.phonepe.ignis.common.TimeToLive;
 import com.phonepe.ignis.common.TimeUnit;
 import com.phonepe.ignis.config.BatchingConfig;
+import com.phonepe.ignis.refresh.QueueRefresher;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.exception.ErrorCode;
 import com.phonepe.ignis.exception.IgnisMQException;
@@ -226,6 +228,50 @@ class IgnisMQManagerTest extends AerospikeTestBase {
     }
 
     @Test
+    void persistentQueueNeverExpires() throws Exception {
+        ignisMQManager.createQueue(CreateQueueRequest.builder()
+                .name("PERSISTENT_Q").concurrency(1).messageHandlerType(MESSAGE_HANDLER_TYPE)
+                .queueType(QueueType.PERSISTENT)
+                .messageExpiry(TimeToLive.builder().duration(5).timeUnit(TimeUnit.MINUTE).build())
+                .build());
+
+        Assertions.assertTrue(ignisMQManager.<String>getQueue("PERSISTENT_Q").publish("kept"));
+        final QueueEntity stored = ignisMQManager.getStoredQueue("PERSISTENT_Q").orElseThrow();
+        Assertions.assertEquals(QueueType.PERSISTENT, stored.getQueueType());
+        Assertions.assertEquals(Constants.NEVER_EXPIRE, stored.getQueueExpiry());
+        Assertions.assertEquals(Constants.NEVER_EXPIRE, stored.metaDataTtl());
+        Assertions.assertEquals(-1, aerospikeClient.get(null, new Key(AEROSPIKE_NAMESPACE,
+                String.format("%s_%s_ignis_queues", FARM_ID, CLIENT_ID), "PERSISTENT_Q")).getTimeToLive());
+
+        stored.setCreatedAt(0L);
+        Assertions.assertFalse(QueueRefresher.hasExpired(stored), "a persistent queue never expires");
+    }
+
+    @Test
+    void persistentQueueWithNeverExpiringMessagesStoresThemWithoutTtl() throws Exception {
+        ignisMQManager.createQueue(CreateQueueRequest.builder()
+                .name("FOREVER_Q").concurrency(0).messageHandlerType(MESSAGE_HANDLER_TYPE)
+                .queueType(QueueType.PERSISTENT).messageExpiry(TimeToLive.never()).build());
+
+        Assertions.assertTrue(ignisMQManager.<String>getQueue("FOREVER_Q").publish("kept"));
+        Assertions.assertEquals(Constants.NEVER_EXPIRE,
+                ignisMQManager.getStoredQueue("FOREVER_Q").orElseThrow().getMessageExpiry());
+        final List<Integer> ttls = new ArrayList<>();
+        aerospikeClient.scanAll(null, AEROSPIKE_NAMESPACE, String.format("%s_%s_%s", FARM_ID, CLIENT_ID,
+                Constants.AEROSPIKE_DATA_SET), (key, record) -> ttls.add(record.getTimeToLive()));
+        Assertions.assertEquals(List.of(-1), ttls);
+    }
+
+    @Test
+    void persistentQueueWithQueueExpiryIsRejected() {
+        assertIgnisError(ErrorCode.INVALID_REQUEST, () -> ignisMQManager.createQueue(CreateQueueRequest.builder()
+                .name("PERSISTENT_Q").concurrency(1).messageHandlerType(MESSAGE_HANDLER_TYPE)
+                .queueType(QueueType.PERSISTENT)
+                .queueExpiry(TimeToLive.builder().duration(5).timeUnit(TimeUnit.MINUTE).build())
+                .build()));
+    }
+
+    @Test
     void decreaseQueueConsumers() throws Exception {
         CreateQueueRequest queueRequest = RequestFactory.createQueueRequest("QUEUE_1", MESSAGE_HANDLER_TYPE);
         ignisMQManager.createQueue(queueRequest);
@@ -259,7 +305,7 @@ class IgnisMQManagerTest extends AerospikeTestBase {
         ignisMQManager.createQueue(RequestFactory.createQueueRequest("QUEUE_1", MESSAGE_HANDLER_TYPE));
         MagazineQueue magazineQueue = (MagazineQueue) ignisMQManager.getQueue("QUEUE_1");
 
-        Assertions.assertEquals(0, magazineQueue.getUnconsumedCount());
+        Assertions.assertEquals(0, magazineQueue.getPendingMessageCount());
         Assertions.assertEquals(0, magazineQueue.getMetaData().getPublished());
         Assertions.assertEquals(0, magazineQueue.getMetaData().getConsumed());
 
@@ -312,7 +358,7 @@ class IgnisMQManagerTest extends AerospikeTestBase {
         MagazineQueue magazineQueue = (MagazineQueue) ignisMQManager.getQueue("QUEUE_1");
         final int scheduled = magazineQueue.getNoOfShovelConsumers();
 
-        magazineQueue.shovel(1);
+        magazineQueue.shovelSidelinedMessages(1);
 
         Awaitility.await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(200))
                 .untilAsserted(() -> Assertions.assertEquals(scheduled, magazineQueue.getNoOfShovelConsumers(),
@@ -340,7 +386,7 @@ class IgnisMQManagerTest extends AerospikeTestBase {
         ignisMQManager.createQueue(RequestFactory.createQueueRequest("QUEUE_1", MESSAGE_HANDLER_TYPE));
         MagazineQueue magazineQueue = (MagazineQueue) ignisMQManager.getQueue("QUEUE_1");
 
-        assertIgnisError(ErrorCode.MAX_ALLOWED_CONSUMERS_EXCEEDED, () -> magazineQueue.shovel(100));
+        assertIgnisError(ErrorCode.MAX_ALLOWED_CONSUMERS_EXCEEDED, () -> magazineQueue.shovelSidelinedMessages(100));
     }
 
     @Test

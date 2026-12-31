@@ -18,10 +18,13 @@ package com.phonepe.ignis.storage;
 import com.aerospike.client.Record;
 import com.aerospike.client.policy.ScanPolicy;
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.config.MagazineConfig;
 import com.phonepe.ignis.util.AerospikeTestBase;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.utils.Utils;
+import com.aerospike.client.Info;
+import com.aerospike.client.cluster.Node;
 import com.phonepe.magazine.Magazine;
 import com.phonepe.magazine.core.BaseMagazineStorage;
 import com.phonepe.magazine.entity.MetadataMode;
@@ -62,6 +65,40 @@ class MagazineStorageVisitorTest extends AerospikeTestBase {
         assertThrows(Exception.class, () -> visitor(invalid).visit((AerospikeStorage) createBaseStorage()));
     }
 
+    @Test
+    void durableDeleteIsOnByDefaultAndCanBeDisabled() throws Exception {
+        assertTrue(MagazineConfig.builder().build().isDurableDelete());
+        assertEquals(1, tombstonesAfterOneDelete(MagazineConfig.builder().build(), "DURABLE_DELETE_Q"));
+        assertEquals(0, tombstonesAfterOneDelete(MagazineConfig.builder().durableDelete(false).build(),
+                "PLAIN_DELETE_Q"));
+    }
+
+    private long tombstonesAfterOneDelete(final MagazineConfig config, final String queue) throws Exception {
+        final Magazine<String> magazine = magazine(config, queue);
+        assertTrue(magazine.load("payload"));
+        final long before = tombstones();
+        magazine.delete(magazine.fire());
+        return tombstones() - before;
+    }
+
+    private long tombstones() {
+        long total = 0;
+        for (Node node : aerospikeClient.getNodes()) {
+            for (String stat : Info.request(node, "namespace/" + AEROSPIKE_NAMESPACE).split(";")) {
+                if (stat.startsWith("tombstones=")) {
+                    total += Long.parseLong(stat.substring("tombstones=".length()));
+                }
+            }
+        }
+        return total;
+    }
+
+    private Magazine<String> magazine(final MagazineConfig config, final String queue) {
+        return Magazine.<String>builder()
+                .baseMagazineStorage(visitor(config).visit((AerospikeStorage) createBaseStorage()))
+                .magazineIdentifier(queue).build();
+    }
+
     private void loadOne(final MagazineConfig config, final String queue) {
         final BaseMagazineStorage<String> storage = visitor(config).visit((AerospikeStorage) createBaseStorage());
         final Magazine<String> magazine = Magazine.<String>builder()
@@ -73,7 +110,7 @@ class MagazineStorageVisitorTest extends AerospikeTestBase {
         final StorageClient client = mock(StorageClient.class);
         when(client.getClient()).thenReturn(aerospikeClient);
         return new MagazineStorageVisitor(CLIENT_ID, 300, 600, client, 1, FARM_ID,
-                new SimpleMeterRegistry(), 20 * 60 * 1000L, config);
+                new SimpleMeterRegistry(), 20 * 60 * 1000L, config, DeliveryProfile.STANDARD);
     }
 
     private long loadCounter() {

@@ -33,6 +33,7 @@ class IgnisMQSettingsDeserializationTest {
         String json = "{"
                 + "\"registry\":{\"cacheMs\":5000},"
                 + "\"consumer\":{\"busyPauseMaxTicks\":3},"
+                + "\"sweeper\":{\"periodMs\":300000},"
                 + "\"magazine\":{\"metadataMode\":\"POINTERS_AND_COUNTERS\",\"retry\":{\"maxAttempts\":3}}"
                 + "}";
 
@@ -53,12 +54,13 @@ class IgnisMQSettingsDeserializationTest {
 
         assertEquals(3, settings.getConsumer().getBusyPauseMaxTicks());
         assertEquals(defaults.getConsumer().getBusyPauseMinTicks(), settings.getConsumer().getBusyPauseMinTicks());
-        assertEquals(defaults.getConsumer().getIdleMaxPauseMs(), settings.getConsumer().getIdleMaxPauseMs());
+
+        assertEquals(300_000L, settings.getSweeper().getPeriodMs());
+        assertEquals(defaults.getSweeper().getInitialDelayMs(), settings.getSweeper().getInitialDelayMs());
 
         MagazineConfig magazine = settings.getMagazine();
         assertEquals(MetadataMode.POINTERS_AND_COUNTERS, magazine.getMetadataMode());
         assertEquals(3, magazine.getRetry().getMaxAttempts());
-        assertEquals(defaults.getMagazine().getActiveShardRefreshSeconds(), magazine.getActiveShardRefreshSeconds());
         assertEquals(defaults.getMagazine().getActiveShardRefreshJitterPercent(),
                 magazine.getActiveShardRefreshJitterPercent());
         assertEquals(defaults.getMagazine().isFireHistoryEnabled(), magazine.isFireHistoryEnabled());

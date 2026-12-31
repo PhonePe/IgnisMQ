@@ -37,6 +37,9 @@ public final class IgnisMetrics {
 
     // --- message path ---------------------------------------------------------------------
     public static final String PUBLISH = "ignismq.publish";
+    public static final String PUBLISH_REJECTED = "ignismq.publish.rejected";
+    public static final String PUBLISH_DEPTH_WARN = "ignismq.publish.depth.warn";
+    public static final String PUBLISH_DUPLICATE = "ignismq.publish.duplicate";
     public static final String CONSUME = "ignismq.consume";
     /**
      * Terminal disposition of a delivered message: acked, sidelined or ignored.
@@ -62,6 +65,12 @@ public final class IgnisMetrics {
     public static final String QUEUE_CONSUMED = "ignismq.queue.consumed";
     public static final String QUEUE_SIDELINED = "ignismq.queue.sidelined";
     public static final String QUEUE_SHOVELLED = "ignismq.queue.shovelled";
+    public static final String QUEUE_DEAD = "ignismq.queue.dead";
+    public static final String QUEUE_LAG = "ignismq.queue.lag";
+    public static final String QUEUE_SIDELINED_LAG = "ignismq.queue.sidelined.lag";
+    public static final String QUEUE_DEAD_LAG = "ignismq.queue.dead.lag";
+    public static final String QUEUE_EXPIRY_HEADROOM = "ignismq.queue.expiry.headroom";
+    public static final String QUEUE_MAX_DEPTH = "ignismq.queue.max.depth";
     public static final String QUEUE_CONSUMERS = "ignismq.queue.consumers";
 
     // --- control plane --------------------------------------------------------------------
@@ -70,6 +79,7 @@ public final class IgnisMetrics {
     public static final String SWEEP = "ignismq.sweep";
     public static final String SWEEP_REHOMED = "ignismq.sweep.rehomed";
     public static final String SHOVEL = "ignismq.shovel";
+    public static final String SHOVEL_FAILED = "ignismq.shovel.failed";
     public static final String SHOVEL_MOVED = "ignismq.shovel.moved";
     public static final String SIDELINE = "ignismq.sideline";
 
@@ -104,6 +114,10 @@ public final class IgnisMetrics {
     public static final String REFUSED = "refused";
     public static final String ACKED = "acked";
     public static final String SIDELINED = "sidelined";
+    public static final String REQUEUED = "requeued";
+    public static final String DEAD = "dead";
+    public static final String CLEAN = "clean";
+    public static final String DRAIN = "ignismq.drain";
     public static final String IGNORED = "ignored";
     public static final String MESSAGE = "message";
     public static final String EMPTY = "empty";

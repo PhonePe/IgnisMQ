@@ -94,9 +94,9 @@ classDiagram
     class IQueue~M~ {
         <<sealed interface>>
         +publish(M message) boolean
-        +getUnconsumedCount() long
+        +getPendingMessageCount() long
         +getMetaData() QueueMetaData
-        +shovel(int concurrency)
+        +shovelSidelinedMessages(int concurrency)
     }
 
     class MagazineQueue~M~ {
@@ -395,9 +395,9 @@ classDiagram
     class IQueue~M~ {
         <<sealed interface>>
         +publish(M message) boolean
-        +getUnconsumedCount() long
+        +getPendingMessageCount() long
         +getMetaData() QueueMetaData
-        +shovel(int concurrency)
+        +shovelSidelinedMessages(int concurrency)
     }
     class MagazineQueue~M~ {
         <<final>>

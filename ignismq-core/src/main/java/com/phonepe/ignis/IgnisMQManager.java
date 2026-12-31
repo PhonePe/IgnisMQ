@@ -20,8 +20,11 @@ import com.aerospike.client.IAerospikeClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.client.impl.AerospikeStoreClient;
+import com.phonepe.ignis.common.Backpressure;
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.common.MagazineRegistry;
 import com.phonepe.ignis.common.MessageHandler;
+import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.config.MagazineConfig;
@@ -43,10 +46,14 @@ import com.phonepe.ignis.scheduler.IgnisSchedulers;
 import com.phonepe.ignis.service.AerospikeQueueService;
 import com.phonepe.ignis.service.QueueService;
 import com.phonepe.ignis.storage.BaseStorage;
+import com.phonepe.ignis.storage.MagazineStorageVisitor;
 import com.phonepe.ignis.sweep.QueueSweeper;
 import com.phonepe.ignis.sweep.SweepTarget;
 import com.phonepe.ignis.utils.Constants;
 import com.phonepe.ignis.utils.ErrorMessage;
+import com.phonepe.ignis.utils.Utils;
+import com.phonepe.magazine.Magazine;
+import com.phonepe.magazine.core.BaseMagazineStorage;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import lombok.Getter;
@@ -56,6 +63,7 @@ import org.apache.curator.framework.CuratorFramework;
 import javax.validation.Valid;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 /**
@@ -68,6 +76,7 @@ public final class IgnisMQManager {
     private final BaseStorage storage;
     private final ObjectMapper mapper;
     private final ConsumerConfig consumerConfig;
+    private final long drainTimeoutMs;
     private final MagazineConfig magazineConfig;
 
     private final IgnisMetrics metrics;
@@ -116,6 +125,10 @@ public final class IgnisMQManager {
         this.storage = storage;
         this.mapper = mapper;
         this.consumerConfig = effective.getConsumer();
+        if (effective.getDrainTimeoutMs() < 0) {
+            throw new IllegalArgumentException("drainTimeoutMs must be >= 0");
+        }
+        this.drainTimeoutMs = effective.getDrainTimeoutMs();
         this.magazineConfig = effective.getMagazine();
 
         // Metrics first: the storage-meter filter must exist before any queue or storage is built.
@@ -130,13 +143,14 @@ public final class IgnisMQManager {
 
         this.taskInitializer = new TaskInitializer(curatorFramework, queueService, clientId, storage,
                 this.storageClient, farmId, metrics, schedulers.getControl(), this::lookupMagazines,
-                magazineConfig);
+                magazineConfig, effective.getSweeper());
         this.queueSweeper = new QueueSweeper(queueService,
                 new SweepTarget(clientId, farmId, storage, this.storageClient), metrics, this::lookupMagazines,
                 magazineConfig);
         this.queueRefresher = new QueueRefresher(queueService, new ManagedQueues());
 
-        this.queueDepthMetrics = new QueueDepthMetrics(metrics, new QueueStatGuage(this::getAllQueues), queueService,
+        this.queueDepthMetrics = new QueueDepthMetrics(metrics, new QueueStatGuage(this::getAllQueues,
+                () -> queueService.getQueues(true)), queueService,
                 taskInitializer::isLeader, effective.getQueueDepthMetrics());
 
         scheduleWatcher();
@@ -236,8 +250,7 @@ public final class IgnisMQManager {
         synchronized (lockFor(queueName)) {
             final MagazineQueue<?> queue = (MagazineQueue<?>) ignisMQMap.remove(queueName);
             if (Objects.nonNull(queue)) {
-                queue.stopConsumers(Constants.MAX_CONSUMERS_ALLOWED);
-                queue.stopShovelConsumers(Constants.MAX_CONSUMERS_ALLOWED);
+                queue.retire();
                 queueDepthMetrics.deregister(queueName);
 
                 final int removed = queue.closeMeters();
@@ -290,6 +303,55 @@ public final class IgnisMQManager {
                 shovelConfig.getTimeIntervalInSecs());
     }
 
+    /**
+     * Sets or, with null, removes the queue's depth limit. Every instance applies it from the next
+     * depth snapshot (within {@code queueDepthMetrics.publishIntervalMs + readIntervalMs}).
+     *
+     * @throws IgnisMQException INVALID_REQUEST for an invalid limit; QUEUE_NOT_FOUND if the queue
+     *                          is not stored or inactive.
+     */
+    public void updateBackpressure(final String queueName, final Backpressure backpressure) {
+        if (Objects.nonNull(backpressure) && !backpressure.isValid()) {
+            throw IgnisMQException.builder()
+                    .errorCode(ErrorCode.INVALID_REQUEST)
+                    .message(ErrorMessage.BACKPRESSURE_VALIDATION_MESSAGE)
+                    .build();
+        }
+        final boolean active = queueService.get(queueName).map(QueueEntity::isActive).orElse(false);
+        if (!active) {
+            throw IgnisMQException.builder()
+                    .errorCode(ErrorCode.QUEUE_NOT_FOUND)
+                    .build();
+        }
+        queueService.updateBackpressure(queueName, backpressure);
+        log.info("Queue '{}' backpressure set to {}", queueName, backpressure);
+    }
+
+    /**
+     * Raises the queue's shard count; it can never be lowered. Rebuilds the queue here at once;
+     * other instances rebuild on their next refresh and keep serving the old shards until then.
+     *
+     * @throws IgnisMQException INVALID_REQUEST unless {@code shards} is above the current count and
+     *                          at most {@link Constants#MAX_SHARDS}; QUEUE_NOT_FOUND if not active.
+     */
+    public void increaseShards(final String queueName, final int shards) {
+        final QueueEntity entity = queueService.get(queueName).filter(QueueEntity::isActive)
+                .orElseThrow(() -> IgnisMQException.builder().errorCode(ErrorCode.QUEUE_NOT_FOUND).build());
+        if (shards <= entity.getShards() || shards > Constants.MAX_SHARDS) {
+            throw IgnisMQException.builder()
+                    .errorCode(ErrorCode.INVALID_REQUEST)
+                    .message(String.format(ErrorMessage.SHARD_INCREASE_FORMAT, entity.getShards(),
+                            Constants.MAX_SHARDS))
+                    .build();
+        }
+        final int current = entity.getShards();
+        entity.setShards(shards);
+        raiseStoredShards(queueName, entity);
+        queueService.updateShards(queueName, shards);
+        rebuild(queueName, entity);
+        log.info("Queue '{}' shards increased from {} to {}", queueName, current, shards);
+    }
+
     public void sweepQueue(final String queueName) {
         final QueueEntity queueEntity = queueService.get(queueName).orElse(null);
         if (Objects.isNull(queueEntity)) {
@@ -300,13 +362,17 @@ public final class IgnisMQManager {
     }
 
     /**
-     * Releases everything this manager owns: every scheduled task - consumers, shovels, the queue
-     * watcher - and, when the manager created the storage client itself, the client's connection
-     * pool. Safe to call more than once. A caller that supplied its own {@link StorageClient} keeps
-     * ownership of it.
+     * Drains consumers and shovels for up to {@code drainTimeoutMs}, then releases everything this
+     * manager owns: every scheduled task - consumers, shovels, the queue watcher - and, when the
+     * manager created the storage client itself, the client's connection pool. Safe to call more
+     * than once. A caller that supplied its own {@link StorageClient} keeps ownership of it.
      */
     public void stop() {
-        schedulers.stop();
+        final long startNanos = System.nanoTime();
+        final boolean drained = schedulers.drainAndStop(drainTimeoutMs);
+        metrics.timer(IgnisMetrics.DRAIN, Tags.of(IgnisMetrics.TAG_OUTCOME,
+                drained ? IgnisMetrics.CLEAN : IgnisMetrics.REASON_TIMEOUT))
+                .record(System.nanoTime() - startNanos, TimeUnit.NANOSECONDS);
         if (ownsStorageClient && Objects.nonNull(storageClient)) {
             try {
                 storageClient.stop();
@@ -349,7 +415,7 @@ public final class IgnisMQManager {
             return null;
         }
         return new MagazineRegistry.QueueMagazines(magazineQueue.mainMagazine(),
-                magazineQueue.sidelineMagazine());
+                magazineQueue.sidelineMagazine(), magazineQueue.deadMagazine());
     }
 
     private void doCreateQueue(final CreateQueueRequest queueRequest) throws Exception {
@@ -362,11 +428,17 @@ public final class IgnisMQManager {
         validateRequest(queueRequest);
         final long sweepDuration = queueRequest.getSweepDurationInMins() * 60 * 1000L;
         final long handlerTimeout = queueRequest.getHandlerTimeoutInMins() * 60 * 1000L;
+        final QueueType queueType = queueRequest.getQueueType();
+        final int queueExpiry = queueRequest.queueExpirySeconds();
+        final int messageExpiry = queueRequest.getMessageExpiry().toSeconds();
+        final int dedupeWindow = Objects.isNull(queueRequest.getDedupe())
+                ? 0 : queueRequest.getDedupe().getWindow().toSeconds();
         IQueue<?> queue = createMagazine(
-                queueRequest.getName(), queueRequest.getShards(), queueRequest.getMessageExpiry().toSeconds(),
-                queueRequest.getQueueExpiry().toSeconds() * Constants.TTL_FACTOR_FOR_QUEUE_EXPIRY,
+                queueRequest.getName(), queueRequest.getShards(), messageExpiry,
+                queueType.metaDataTtl(queueExpiry),
                 queueRequest.getConcurrency(), queueRequest.getMessageHandlerType(), queueRequest.getShovelConfig(),
-                queueRequest.getBatchingConfig(), sweepDuration, handlerTimeout
+                queueRequest.getBatchingConfig(), sweepDuration, handlerTimeout, queueRequest.getMaxAttempts(),
+                queueRequest.getDeliveryProfile(), dedupeWindow
         );
 
         //Storing the queue details
@@ -374,8 +446,13 @@ public final class IgnisMQManager {
                 queueRequest.getName(),
                 QueueEntity.builder()
                         .shards(queueRequest.getShards())
-                        .queueExpiry(queueRequest.getQueueExpiry().toSeconds())
-                        .messageExpiry(queueRequest.getMessageExpiry().toSeconds())
+                        .queueExpiry(queueExpiry)
+                        .messageExpiry(messageExpiry)
+                        .queueType(queueType)
+                        .maxAttempts(queueRequest.getMaxAttempts())
+                        .backpressure(queueRequest.getBackpressure())
+                        .dedupeWindow(dedupeWindow)
+                        .deliveryProfile(queueRequest.getDeliveryProfile())
                         .concurrency(queueRequest.getConcurrency())
                         .shovelConcurrency(Objects.nonNull(queueRequest.getShovelConfig())
                                 ? queueRequest.getShovelConfig().getConcurrency() : -1)
@@ -388,10 +465,8 @@ public final class IgnisMQManager {
                         .createdAt(System.currentTimeMillis())
                         .batchingConfig(queueRequest.getBatchingConfig())
                         .build(),
-                // Queue needs to be persisted for (queueExpiry + messageExpiry) to avoid magazine identifier clashes.
-                // And (queueExpiry > messageExpiry) ==> (queueExpiry * 2) >= (queueExpiry + messageExpiry),
-                // so factor = 2 is chosen
-                queueRequest.getQueueExpiry().toSeconds() * Constants.TTL_FACTOR_FOR_QUEUE_EXPIRY
+                // Ephemeral: kept for queueExpiry * 2 (>= queueExpiry + messageExpiry) to avoid name clashes.
+                queueType.registryTtl(queueExpiry)
         );
         ignisMQMap.put(queueRequest.getName(), queue);
         log.info("Queue '{}' successfully created", queueRequest.getName());
@@ -421,6 +496,41 @@ public final class IgnisMQManager {
         }
     }
 
+    /**
+     * Raises Magazine's stored count for the queue's stores before the registry says so, so a
+     * refused increase (a one-shard queue that still holds messages) changes nothing anywhere.
+     */
+    private void raiseStoredShards(final String queueName, final QueueEntity entity) {
+        final BaseMagazineStorage<String> magazineStorage = storage.accept(new MagazineStorageVisitor(clientId,
+                entity.getMessageExpiry(), entity.metaDataTtl(), storageClient, entity.getShards(), farmId,
+                metrics.transientStorageRegistry(), entity.getSweepDuration(), magazineConfig, entity.profile()));
+        final List<String> stores = new ArrayList<>(List.of(queueName, Utils.getSidelineQueueName(queueName)));
+        if (entity.hasDeadMagazine()) {
+            stores.add(Utils.getDeadQueueName(queueName));
+        }
+        stores.forEach(store -> Magazine.<String>builder()
+                .baseMagazineStorage(magazineStorage)
+                .magazineIdentifier(store)
+                .build());
+    }
+
+    /**
+     * Retires the queue running here, if any, and starts one built from {@code entity}. Its
+     * messages stay in storage; consumers of the new queue pick them up.
+     */
+    private void rebuild(final String queueName, final QueueEntity entity) {
+        synchronized (lockFor(queueName)) {
+            final MagazineQueue<?> old = (MagazineQueue<?>) ignisMQMap.remove(queueName);
+            if (Objects.isNull(old)) {
+                return;
+            }
+            old.retire();
+            old.closeMeters();
+            ignisMQMap.put(queueName, fromEntity(queueName, entity));
+            log.info("Queue '{}' rebuilt with {} shards", queueName, entity.getShards());
+        }
+    }
+
     private Object lockFor(final String queueName) {
         return queueLocks[Math.floorMod(queueName.hashCode(), queueLocks.length)];
     }
@@ -434,14 +544,15 @@ public final class IgnisMQManager {
                 .build()
                 : null;
         return createMagazine(queueName, entity.getShards(), entity.getMessageExpiry(),
-                entity.getQueueExpiry() * Constants.TTL_FACTOR_FOR_QUEUE_EXPIRY,
+                entity.metaDataTtl(),
                 entity.getConcurrency(), entity.getMessageHandlerType(), shovelConfig,
                 entity.getBatchingConfig(), entity.getSweepDuration(),
                 // Queues created before the timeout was configurable have no such bin, and read
                 // back as 0.
                 entity.getHandlerTimeout() > 0
                         ? entity.getHandlerTimeout()
-                        : Constants.DEFAULT_HANDLER_TIMEOUT_IN_MINS * 60 * 1000L);
+                        : Constants.DEFAULT_HANDLER_TIMEOUT_IN_MINS * 60 * 1000L,
+                entity.getMaxAttempts(), entity.profile(), entity.getDedupeWindow());
     }
 
     private static IgnisMetrics buildMetrics(final MeterRegistry meterRegistry, final IgnisMQSettings settings) {
@@ -477,7 +588,10 @@ public final class IgnisMQManager {
                                          final ShovelConfig shovelConfig,
                                          final BatchingConfig batchingConfig,
                                          final long sweepDurationInMillis,
-                                         final long handlerTimeoutInMillis) {
+                                         final long handlerTimeoutInMillis,
+                                         final int maxAttempts,
+                                         final DeliveryProfile deliveryProfile,
+                                         final int dedupeWindowSeconds) {
         if (!messageHandlers.containsKey(messageHandlerType)) {
             throw IgnisMQException.builder()
                     .errorCode(ErrorCode.INVALID_MESSAGE_HANDLER)
@@ -490,7 +604,8 @@ public final class IgnisMQManager {
                 storageClient, storage, concurrency, messageHandlers.get(messageHandlerType).getValue(),
                 shovelConfig, mapper, messageHandlers.get(messageHandlerType).getKey(),
                 batchingConfig, sweepDurationInMillis, handlerTimeoutInMillis, schedulers.getWorker(),
-                schedulers.getHandler(), meterRegistry, metrics, consumerConfig, magazineConfig
+                schedulers.getHandler(), meterRegistry, metrics, consumerConfig, magazineConfig, maxAttempts,
+                () -> queueDepthMetrics.stat(queueName), deliveryProfile, dedupeWindowSeconds
         );
     }
 
@@ -542,6 +657,11 @@ public final class IgnisMQManager {
         @Override
         public void deactivate(final String queueName) {
             deactivateQueue(queueName);
+        }
+
+        @Override
+        public void rebuild(final String queueName, final QueueEntity entity) {
+            IgnisMQManager.this.rebuild(queueName, entity);
         }
     }
 }

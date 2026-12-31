@@ -15,6 +15,8 @@
  */
 
 package com.phonepe.ignis.response;
+import com.phonepe.ignis.IgnisMQSettings;
+
 import java.util.List;
 
 /**
@@ -25,5 +27,6 @@ public record InstanceView(String clientId,
                            String farmId,
                            int workerThreads,
                            boolean metricsEnabled,
-                           List<InstanceQueue> queues) {
+                           List<InstanceQueue> queues,
+                           IgnisMQSettings settings) {
 }

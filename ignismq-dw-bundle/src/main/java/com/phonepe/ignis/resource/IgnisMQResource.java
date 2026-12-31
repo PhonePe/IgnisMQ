@@ -22,6 +22,7 @@ import com.phonepe.ignis.response.InstanceMetrics;
 import com.phonepe.ignis.response.InstanceView;
 import com.phonepe.ignis.response.Permissions;
 import com.phonepe.ignis.response.QueueDetail;
+import com.phonepe.ignis.response.QueueMessages;
 import com.phonepe.ignis.response.QueueSummary;
 import com.phonepe.ignis.service.IgnisMQService;
 import lombok.RequiredArgsConstructor;
@@ -47,6 +48,8 @@ public final class IgnisMQResource {
 
     public static final String OPERATE_ROLE = "ignismq_operate";
     public static final String DEACTIVATE_ROLE = "ignismq_deactivate";
+    /** Payloads may hold personal data, so reading them is granted separately from operating. */
+    public static final String READ_MESSAGES_ROLE = "ignismq_read_messages";
 
     private final IgnisMQService service;
 
@@ -87,7 +90,8 @@ public final class IgnisMQResource {
     @PermitAll
     public Permissions whoami(@Context final SecurityContext security) {
         return new Permissions(security.getUserPrincipal() != null,
-                security.isUserInRole(OPERATE_ROLE), security.isUserInRole(DEACTIVATE_ROLE));
+                security.isUserInRole(OPERATE_ROLE), security.isUserInRole(DEACTIVATE_ROLE),
+                security.isUserInRole(READ_MESSAGES_ROLE));
     }
 
     @POST
@@ -116,6 +120,63 @@ public final class IgnisMQResource {
     public ActionResult consumers(@PathParam("name") final String name,
                                   @QueryParam("delta") final int delta) {
         return service.consumers(name, delta);
+    }
+
+    @GET
+    @Path("/queues/{name}/messages")
+    @RolesAllowed(READ_MESSAGES_ROLE)
+    public QueueMessages messages(@PathParam("name") final String name,
+                                  @QueryParam("store") @DefaultValue(IgnisMQService.MAIN_STORE) final String store,
+                                  @QueryParam("limit") @DefaultValue("20") final int limit) {
+        return service.messages(name, store, limit);
+    }
+
+    @POST
+    @Path("/queues/{name}/sideline/purge")
+    @RolesAllowed(OPERATE_ROLE)
+    public ActionResult purgeSidelinedMessages(@PathParam("name") final String name,
+                                               @QueryParam("confirm") final String confirmation) {
+        return service.purgeSidelinedMessages(name, confirmation);
+    }
+
+    @POST
+    @Path("/queues/{name}/shards")
+    @RolesAllowed(OPERATE_ROLE)
+    public ActionResult increaseShards(@PathParam("name") final String name,
+                                       @QueryParam("count") final int count) {
+        return service.increaseShards(name, count);
+    }
+
+    @POST
+    @Path("/queues/{name}/dead/replay")
+    @RolesAllowed(OPERATE_ROLE)
+    public ActionResult replayDeadMessages(@PathParam("name") final String name,
+                                   @QueryParam("count") @DefaultValue("100") final int count) {
+        return service.replayDeadMessages(name, count);
+    }
+
+    @POST
+    @Path("/queues/{name}/dead/purge")
+    @RolesAllowed(OPERATE_ROLE)
+    public ActionResult purgeDeadMessages(@PathParam("name") final String name,
+                                  @QueryParam("confirm") final String confirmation) {
+        return service.purgeDeadMessages(name, confirmation);
+    }
+
+    @POST
+    @Path("/queues/{name}/backpressure")
+    @RolesAllowed(OPERATE_ROLE)
+    public ActionResult setBackpressure(@PathParam("name") final String name,
+                                        @QueryParam("maxDepth") final Long maxDepth,
+                                        @QueryParam("warnAtPct") final Integer warnAtPct) {
+        return service.setBackpressure(name, maxDepth, warnAtPct);
+    }
+
+    @POST
+    @Path("/queues/{name}/backpressure/remove")
+    @RolesAllowed(OPERATE_ROLE)
+    public ActionResult removeBackpressure(@PathParam("name") final String name) {
+        return service.removeBackpressure(name);
     }
 
     @POST

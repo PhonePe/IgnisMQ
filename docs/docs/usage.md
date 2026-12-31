@@ -222,6 +222,19 @@ queue.publish(OrderEvent.builder()
         .build());
 ```
 
+### Message id and headers
+
+Every message gets an id (a time-ordered UUID), its publish time and an attempt count. To choose
+the id yourself (a business key keeps the same id when a publish is retried) or add headers:
+
+```java
+queue.publish(Message.<OrderEvent>builder()
+        .id(order.getOrderId())                 // optional; generated when null
+        .headers(Map.of("traceId", traceId))    // optional
+        .payload(order)
+        .build());
+```
+
 ### Different Message Types
 
 Any Jackson-serializable Java object works as a message:
@@ -324,6 +337,100 @@ public interface MessageHandler<M> {
 | `handle(M)` | Each message, when the queue has **no** `batchingConfig` | Message acknowledged and deleted | Message sidelined for retry |
 | `handle(List<M>)` | Each flushed batch, when the queue **has** a `batchingConfig` | All messages in the batch acknowledged and deleted | All messages in the batch sidelined for retry |
 | `getIgnorableExceptions()` | Exception thrown during handling | — | Exceptions in this set are swallowed: the message is **deleted**, not sidelined |
+
+### Attempt limit and dead messages
+
+A queue gives up on a message after `maxAttempts` failed deliveries (default 5, `-1` for
+unlimited). The message then moves to the queue's **dead store** instead of the sideline, and the
+shovel never redelivers it.
+
+```java
+IQueue<OrderEvent> queue = manager.getQueue("order-events");
+queue.getDeadMessageCount();
+queue.peekDeadMessages(20);        // id, attempt, lastError, payload
+queue.replayDeadMessages(100);     // back to the queue with a fresh attempt count
+queue.purgeDeadMessages();
+```
+
+Over HTTP (Dropwizard bundle): `GET /ignismq/v1/queues/{name}/messages?store=dead&limit=20`
+(role `ignismq_read_messages`, since payloads may be sensitive; `store=main` and `store=sideline`
+work too), `POST .../dead/replay?count=100`, `POST .../dead/purge?confirm={name}` and
+`POST .../sideline/purge?confirm={name}` (operator role).
+Dead messages expire after `messageExpiry`, counted from when they died.
+
+### Dedupe
+
+Off by default. With it, each message id is stored once within the window, so a publisher can retry
+safely after a timeout:
+
+```java
+CreateQueueRequest.builder()
+        .name("payments")
+        .dedupe(Dedupe.builder().build())   // window 1 day; Dedupe.builder().window(...) to change
+        ...
+queue.publish(Message.<Payment>builder().id(payment.getId()).payload(payment).build());
+```
+
+A repeated id returns `true` and stores nothing (`ignismq.publish.duplicate`). Every publish must
+carry an id, and costs one extra read and write for the id marker.
+
+Dedupe is **best effort**: the marker is written after the message is stored, so it never drops a
+message, but two publishes of the same id at the same moment, or a marker write that fails after
+the store, can let a duplicate through. Consumers must still be idempotent, also because redelivery
+after a crash or a failed handler is not a publish and is not deduped.
+
+### Delivery profile
+
+`deliveryProfile` trades pickup latency against background reads, per queue, fixed at creation:
+
+| Profile | Poll period | Idle pause cap | Active-shard refresh | Use for |
+|---|---|---|---|---|
+| `LOW_LATENCY` | 250 ms | 1 s | 2 s | Delay-sensitive queues. More background reads per instance per queue |
+| `STANDARD` *(default)* | 1 s | 32 s | 8 s | Most queues |
+| `BACKGROUND` | 5 s | 60 s | 30 s | Bulk / campaign queues where minutes of delay are fine; fewest reads |
+
+### Backpressure
+
+Off by default. Give a queue a depth limit so a stuck consumer cannot fill the namespace:
+
+```java
+CreateQueueRequest.builder()
+        .name("order-events")
+        .backpressure(Backpressure.builder().maxDepth(2_000_000).build())  // default 10M; warn at 70%
+        ...
+```
+
+From 70% of `maxDepth` publishes succeed but are counted and logged as a warning; at `maxDepth`
+(pending + sidelined + dead) `publish` throws `IgnisMQException` with `QUEUE_FULL` and stores
+nothing, so publishers should retry later. The depth comes from the leader's periodic snapshot, so
+the limit is soft (about 80 s stale) and costs no storage read on publish. Change or remove it on a
+live queue with `manager.updateBackpressure(name, backpressure | null)`, or over HTTP:
+`POST /ignismq/v1/queues/{name}/backpressure?maxDepth=..&warnAtPct=..` and
+`POST .../backpressure/remove` (operator role).
+
+### Reading message metadata
+
+To see the id, attempt count, publish time, headers or last error, override the envelope methods.
+ignisMQ always calls these; by default they unwrap the payload and call `handle`.
+
+```java
+@Override
+public boolean handleEnvelope(Envelope<OrderEvent> envelope) {
+    if (alreadyProcessed(envelope.getId())) {   // idempotency
+        return true;
+    }
+    return process(envelope.getPayload(), envelope.getAttempt());
+}
+
+@Override
+public boolean handleEnvelopes(List<Envelope<OrderEvent>> envelopes) {
+    return envelopes.stream().allMatch(this::handleEnvelope);
+}
+```
+
+!!! warning "Override both"
+    Single-message queues call `handleEnvelope`, batching queues call `handleEnvelopes`. Overriding
+    only one means the other mode never sees your code.
 
 ### Simple Handler
 
@@ -558,12 +665,12 @@ Trigger an immediate, one-time shovel that stops when the sideline is empty:
 
 ```java
 IQueue<?> queue = manager.getQueue("payment-events");
-queue.shovel(4); // 4 concurrent one-shot tasks on the shared worker pool
+queue.shovelSidelinedMessages(4); // 4 concurrent one-shot tasks on the shared worker pool
 ```
 
 !!! warning "Shovel behavior"
     - **Scheduled shoveling** runs repeatedly at the configured interval
-    - **Manual shovel** (`queue.shovel(concurrency)`) runs once and stops when sideline is drained
+    - **Manual shovel** (`queue.shovelSidelinedMessages(concurrency)`) runs once and stops when sideline is drained
     - Shovels are capped separately from consumers, by the same check — up to 100 of each
 
 ---
@@ -581,7 +688,7 @@ IQueue<OrderEvent> queue = manager.getQueue("order-events");
 // Get all active queues on this instance
 Map<String, IQueue<?>> allQueues = manager.getAllQueues();
 for (Map.Entry<String, IQueue<?>> entry : allQueues.entrySet()) {
-    log.info("Queue: {} unconsumed: {}", entry.getKey(), entry.getValue().getUnconsumedCount());
+    log.info("Queue: {} unconsumed: {}", entry.getKey(), entry.getValue().getPendingMessageCount());
 }
 
 // Get all queue names from persistent storage (across all instances)
@@ -630,7 +737,7 @@ manager.sweepQueue("order-events");
 
 ```java
 IQueue<?> queue = manager.getQueue("order-events");
-long pending = queue.getUnconsumedCount();
+long pending = queue.getPendingMessageCount();
 log.info("Messages waiting to be consumed: {}", pending);
 ```
 
@@ -685,6 +792,25 @@ log.info("Publish mean: {} ms", publishTimer.mean(TimeUnit.MILLISECONDS));
 
 IgnisMQ uses time-to-live (TTL) values to manage the lifecycle of messages and queues.
 
+### Queue types
+
+| `queueType` | Lives | `queueExpiry` | `messageExpiry` |
+|---|---|---|---|
+| `EPHEMERAL` (default) | Until `queueExpiry` | Required (default 2 days), &ge; `messageExpiry` | Finite |
+| `PERSISTENT` | Until deleted | Must not be set | Finite, or `TimeToLive.never()` |
+
+```java
+manager.createQueue(CreateQueueRequest.builder()
+        .name("payment-events")
+        .queueType(QueueType.PERSISTENT)
+        .messageExpiry(new TimeToLive(TimeUnit.DAY, 7))   // or TimeToLive.never()
+        .concurrency(4)
+        .messageHandlerType("payment-handler")
+        .build());
+```
+
+A persistent queue's definition and bookkeeping never expire.
+
 ### TTL Configuration
 
 ```java
@@ -712,6 +838,8 @@ manager.createQueue(CreateQueueRequest.builder()
 | `DAY` | `new TimeToLive(TimeUnit.DAY, 7)` | 604,800 |
 
 ### TTL Rules and Behavior
+
+These rules apply to **ephemeral** queues; a persistent queue never expires.
 
 - **Queue metadata** is stored with TTL = `queueExpiry × 2`. This ensures metadata outlives both the queue and its messages to prevent Magazine identifier clashes.
 - **Validation**: `queueExpiry` must be ≥ `messageExpiry`. This is enforced at creation time.
@@ -938,7 +1066,7 @@ manager.getAllQueues().forEach((name, queue) -> {
     QueueMetaData meta = queue.getMetaData();
     log.info("Queue={} published={} consumed={} sidelined={} pending={}",
             name, meta.getPublished(), meta.getConsumed(),
-            meta.getSidelined(), queue.getUnconsumedCount());
+            meta.getSidelined(), queue.getPendingMessageCount());
 });
 
 // Scale up during peak hours
@@ -950,7 +1078,7 @@ manager.decreaseConsumers("order-events", 8);    // 24 → 16 consumers
 manager.decreaseConsumers("payment-events", 4);  // 12 → 8  consumers
 
 // Emergency: manually trigger shovel for a queue
-manager.getQueue("payment-events").shovel(8);
+manager.getQueue("payment-events").shovelSidelinedMessages(8);
 
 // Emergency: manually trigger sweep
 manager.sweepQueue("payment-events");

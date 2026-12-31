@@ -23,8 +23,9 @@ package com.phonepe.ignis.response;
  * to read identities out of an application's authoriser. Every field here is something the caller
  * could already establish by attempting the action.
  *
- * @param authenticated whether any principal reached the resource at all. Separate from the two
- *                      grants because "send a token" and "ask for a role" are different remedies.
+ * @param authenticated whether any principal reached the resource at all. Separate from the grants
+ *                      because "send a token" and "ask for a role" are different remedies.
+ * @param readMessages  whether message payloads, which may hold personal data, may be read.
  */
-public record Permissions(boolean authenticated, boolean operate, boolean deactivate) {
+public record Permissions(boolean authenticated, boolean operate, boolean deactivate, boolean readMessages) {
 }

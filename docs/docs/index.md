@@ -36,7 +36,7 @@ IgnisMQ is a Java library that provides reliable asynchronous message processing
 
     ---
 
-    Concurrency and shovel configuration are editable on a running queue. TTLs, shards, batching and sweep durations are fixed at creation.
+    Concurrency, shovel configuration, backpressure and the shard count (raise only) are editable on a running queue. TTLs, batching and sweep durations are fixed at creation.
 
 </div>
 

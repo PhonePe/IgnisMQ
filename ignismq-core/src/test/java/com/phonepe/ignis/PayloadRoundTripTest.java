@@ -18,6 +18,8 @@ package com.phonepe.ignis;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.phonepe.ignis.client.StorageClient;
+import com.phonepe.ignis.common.Envelope;
+import com.phonepe.ignis.common.Message;
 import com.phonepe.ignis.common.MessageHandler;
 import com.phonepe.ignis.service.AerospikeQueueService;
 import com.phonepe.ignis.util.AerospikeTestBase;
@@ -41,6 +43,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doReturn;
@@ -178,10 +181,53 @@ class PayloadRoundTripTest extends AerospikeTestBase {
                 "a consumer must receive exactly what was published");
     }
 
+    @Test
+    void envelopeIdAndHeadersReachTheHandler() throws Exception {
+        final Envelope<String> received = publishAndCapture(Message.<String>builder()
+                .id("order-1").headers(Map.of("tenant", "t1")).payload("hello").build());
+        Assertions.assertEquals("order-1", received.getId());
+        Assertions.assertEquals(Map.of("tenant", "t1"), received.getHeaders());
+        Assertions.assertEquals("hello", received.getPayload());
+        Assertions.assertEquals(0, received.getAttempt());
+        Assertions.assertNotNull(received.getPublishedAt());
+    }
+
+    @Test
+    void plainPublishGetsAGeneratedTimeOrderedId() throws Exception {
+        final Envelope<String> received = publishAndCapture(Message.of("hello"));
+        Assertions.assertEquals(7, UUID.fromString(received.getId()).version());
+    }
+
+    private Envelope<String> publishAndCapture(final Message<String> published) throws Exception {
+        final List<Envelope<String>> received = Collections.synchronizedList(new java.util.ArrayList<>());
+        final MessageHandler<String> handler = new CapturingHandler<>() {
+            @Override
+            public boolean handleEnvelope(final Envelope<String> envelope) {
+                received.add(envelope);
+                return true;
+            }
+
+            @Override
+            public boolean handleEnvelopes(final List<Envelope<String>> envelopes) {
+                received.addAll(envelopes);
+                return true;
+            }
+        };
+        final Map<String, Map.Entry<Class, MessageHandler>> handlers = new HashMap<>();
+        handlers.put("envelope-handler", new AbstractMap.SimpleEntry<>(String.class, handler));
+        ignisMQManager.initialiseMessageHandlers(handlers);
+        ignisMQManager.createQueue(RequestFactory.createQueueRequest("ENVELOPE_Q", "envelope-handler"));
+
+        Assertions.assertTrue(ignisMQManager.<String>getQueue("ENVELOPE_Q").publish(published));
+        Awaitility.await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(200))
+                .untilAsserted(() -> Assertions.assertFalse(received.isEmpty()));
+        return received.get(0);
+    }
+
     /**
      * Records every message handed to it and accepts all of them.
      */
-    private static final class CapturingHandler<M> implements MessageHandler<M> {
+    private static class CapturingHandler<M> implements MessageHandler<M> {
         private final List<M> received = Collections.synchronizedList(new java.util.ArrayList<>());
 
         @Override

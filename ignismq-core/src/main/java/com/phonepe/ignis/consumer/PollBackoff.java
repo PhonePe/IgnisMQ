@@ -16,6 +16,7 @@
 
 package com.phonepe.ignis.consumer;
 
+import com.phonepe.ignis.common.DeliveryProfile;
 import com.phonepe.ignis.config.ConsumerConfig;
 import com.phonepe.ignis.utils.Constants;
 
@@ -28,11 +29,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * Per-queue poll pause, shared by all consumers of one queue on this instance.
  * <p>
  * A transient storage failure (KEY_BUSY, timeout, overload, retries exhausted) pauses the queue's
- * polls for a random number of consumer ticks ({@link ConsumerConfig}), so consumers stop
+ * polls for a random number of poll periods ({@link ConsumerConfig}), so consumers stop
  * hammering a hot record in lockstep.
  * <p>
- * A queue that finds nothing to fire backs off too: 1 s, doubling to
- * {@link ConsumerConfig#getIdleMaxPauseMs()}. Magazine refreshes active shards only on a fire, so
+ * A queue that finds nothing to fire backs off too: one poll period, doubling to the
+ * {@link DeliveryProfile}'s idle cap. Magazine refreshes active shards only on a fire, so
  * this also slows the idle refresh reads. Woken by a delivered message, a local publish or a cached
  * active-shard count above 0; the idle poll itself triggers that refresh, so data published
  * elsewhere is seen within about one cap. Never reports a queue empty; it only delays the next look.
@@ -41,6 +42,7 @@ public final class PollBackoff {
 
     private final long minPauseMs;
     private final long maxPauseMs;
+    private final long idleMinPauseMs;
     private final long idleMaxPauseMs;
     private final AtomicLong resumeAt = new AtomicLong();
     private final AtomicLong idleUntil = new AtomicLong();
@@ -48,16 +50,14 @@ public final class PollBackoff {
     private final AtomicLong nextWarnAt = new AtomicLong();
     private final AtomicInteger suppressed = new AtomicInteger();
 
-    public PollBackoff(final ConsumerConfig config) {
+    public PollBackoff(final ConsumerConfig config, final DeliveryProfile profile) {
         if (config.getBusyPauseMinTicks() < 1 || config.getBusyPauseMaxTicks() < config.getBusyPauseMinTicks()) {
             throw new IllegalArgumentException("busyPause ticks must satisfy 1 <= min <= max");
         }
-        if (config.getIdleMaxPauseMs() < 0) {
-            throw new IllegalArgumentException("idleMaxPauseMs must be >= 0");
-        }
-        this.idleMaxPauseMs = config.getIdleMaxPauseMs();
-        this.minPauseMs = (long) config.getBusyPauseMinTicks() * Constants.DELAY_PERIOD_IN_MS;
-        this.maxPauseMs = (long) config.getBusyPauseMaxTicks() * Constants.DELAY_PERIOD_IN_MS;
+        this.idleMinPauseMs = profile.getPollPeriodMs();
+        this.idleMaxPauseMs = profile.getIdleMaxPauseMs();
+        this.minPauseMs = config.getBusyPauseMinTicks() * profile.getPollPeriodMs();
+        this.maxPauseMs = config.getBusyPauseMaxTicks() * profile.getPollPeriodMs();
     }
 
     /**
@@ -82,10 +82,10 @@ public final class PollBackoff {
     /** A run found nothing to fire. Escalates once per pause, however many consumers report it. */
     synchronized void idle() {
         final long now = System.currentTimeMillis();
-        if (idleMaxPauseMs == 0 || now < idleUntil.get()) {
+        if (now < idleUntil.get()) {
             return;
         }
-        final long step = Math.min(idleMaxPauseMs, Math.max(Constants.DELAY_PERIOD_IN_MS, idleStepMs.get() * 2));
+        final long step = Math.min(idleMaxPauseMs, Math.max(idleMinPauseMs, idleStepMs.get() * 2));
         idleStepMs.set(step);
         idleUntil.set(now + step);
     }

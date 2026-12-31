@@ -20,6 +20,8 @@ import com.phonepe.ignis.request.ShovelConfig;
 
 public interface RefreshableQueue {
 
+    int getShards();
+
     int getNoOfConsumers();
 
     int getNoOfShovelConsumers();

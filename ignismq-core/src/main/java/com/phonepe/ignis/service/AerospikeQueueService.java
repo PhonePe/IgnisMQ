@@ -20,6 +20,7 @@ import com.aerospike.client.Record;
 import com.aerospike.client.*;
 import com.aerospike.client.cdt.MapOperation;
 import com.aerospike.client.cdt.MapPolicy;
+import com.aerospike.client.policy.RecordExistsAction;
 import com.aerospike.client.policy.WritePolicy;
 import com.aerospike.client.query.Filter;
 import com.aerospike.client.query.IndexType;
@@ -29,6 +30,9 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Expiry;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.github.rholder.retry.*;
+import com.phonepe.ignis.common.Backpressure;
+import com.phonepe.ignis.common.DeliveryProfile;
+import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.exception.ErrorCode;
@@ -48,6 +52,8 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public final class AerospikeQueueService implements QueueService {
     private static final int DO_NOT_UPDATE_TTL = -2;
+    private static final int INDEX_POLL_MS = 100;
+    private static final long UNKNOWN = -1L;
     private static final String ACTIVE_BIN = "active";
     private static final String MESSAGE_EXPIRY_BIN = "messageExpiry";
     private static final String SHARDS_BIN = "shards";
@@ -65,6 +71,12 @@ public final class AerospikeQueueService implements QueueService {
     private static final String HANDLER_TIMEOUT_BIN = "handlerTimeout";
     private static final String MAX_BATCH_SIZE = "maxBatchSize";
     private static final String MAX_WAIT_TIME = "maxWaitTime";
+    private static final String QUEUE_TYPE_BIN = "queueType";
+    private static final String MAX_ATTEMPTS_BIN = "maxAttempts";
+    private static final String MAX_DEPTH_BIN = "bpMaxDepth";
+    private static final String WARN_AT_PCT_BIN = "bpWarnPct";
+    private static final String DEDUPE_WINDOW_BIN = "dedupeWindow";
+    private static final String DELIVERY_PROFILE_BIN = "deliveryProfile";
     private static final String SET_FORMAT = "%s_%s_ignis_queues";
     private static final String STATS_SET_FORMAT = "%s_%s_ignis_stats";
     private static final String STATS_KEY_PREFIX = "queue_depth_";
@@ -161,6 +173,11 @@ public final class AerospikeQueueService implements QueueService {
                 binList.add(new Bin(CREATED_AT_BIN, entity.getCreatedAt()));
                 binList.add(new Bin(SWEEP_DURATION_BIN, entity.getSweepDuration()));
                 binList.add(new Bin(HANDLER_TIMEOUT_BIN, entity.getHandlerTimeout()));
+                binList.add(new Bin(QUEUE_TYPE_BIN, entity.type().name()));
+                binList.add(new Bin(MAX_ATTEMPTS_BIN, entity.getMaxAttempts()));
+                binList.addAll(backpressureBins(entity.getBackpressure()));
+                binList.add(new Bin(DEDUPE_WINDOW_BIN, entity.getDedupeWindow()));
+                binList.add(new Bin(DELIVERY_PROFILE_BIN, entity.profile().name()));
                 if (Objects.nonNull(entity.getBatchingConfig())) {
                     binList.add(new Bin(MAX_BATCH_SIZE, entity.getBatchingConfig().getMaxBatchSize()));
                     binList.add(new Bin(MAX_WAIT_TIME, entity.getBatchingConfig().getMaxWaitTimeInSecs()));
@@ -229,6 +246,37 @@ public final class AerospikeQueueService implements QueueService {
     }
 
     @Override
+    public void updateShards(final String name, final int shards) {
+        try {
+            retryer.call(() -> {
+                client.put(updatePolicy(), new Key(namespace, setName, name), new Bin(SHARDS_BIN, shards));
+                return true;
+            });
+        } catch (Exception e) {
+            log.error("Error updating shards in AS", e);
+            throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
+        } finally {
+            refreshCached(name);
+        }
+    }
+
+    @Override
+    public void updateBackpressure(final String name, final Backpressure backpressure) {
+        try {
+            retryer.call(() -> {
+                client.put(updatePolicy(), new Key(namespace, setName, name),
+                        backpressureBins(backpressure).toArray(new Bin[0]));
+                return true;
+            });
+        } catch (Exception e) {
+            log.error("Error updating backpressure in AS", e);
+            throw IgnisMQException.propagate(ErrorCode.AEROSPIKE_ERROR, e);
+        } finally {
+            refreshCached(name);
+        }
+    }
+
+    @Override
     public Map<String, QueueEntity> getQueues(final boolean active) {
         try {
             return new HashMap<>(queues.get(active));
@@ -251,11 +299,16 @@ public final class AerospikeQueueService implements QueueService {
                 .sorted(Comparator.comparing(QueueStat::getName)).toList();
         final List<Map<String, List<Long>>> chunks = new ArrayList<>();
         for (int from = 0; from < stats.size() || chunks.isEmpty(); from += Constants.QUEUE_DEPTH_CHUNK_SIZE) {
-            // queue -> [published, consumed, sidelined, shovelled]; unconsumed is derived on read.
+            // queue -> [published, consumed, sidelined, shovelled, dead, lag, sidelinedLag, deadLag,
+            // expiryHeadroom, maxDepth, warnAtPct]; unconsumed is derived on read, -1 stands for an
+            // unknown lag or no backpressure.
             final Map<String, List<Long>> chunk = new HashMap<>();
             stats.subList(from, Math.min(from + Constants.QUEUE_DEPTH_CHUNK_SIZE, stats.size()))
                     .forEach(stat -> chunk.put(stat.getName(), List.of(stat.getPublished(),
-                            stat.getConsumed(), stat.getSidelined(), stat.getShovelled())));
+                            stat.getConsumed(), stat.getSidelined(), stat.getShovelled(), stat.getDead(),
+                            orUnknown(stat.getLag()), orUnknown(stat.getSidelinedLag()),
+                            orUnknown(stat.getDeadLag()), orUnknown(stat.getExpiryHeadroom()),
+                            maxDepth(stat.getBackpressure()), warnAtPct(stat.getBackpressure()))));
             chunks.add(chunk);
         }
         try {
@@ -393,7 +446,52 @@ public final class AerospikeQueueService implements QueueService {
                 .unConsumed(Math.max(values.get(0) - values.get(1), 0L))
                 .sidelined(values.get(2))
                 .shovelled(values.get(3))
+                .dead(valueAt(values, 4))
+                .lag(lagAt(values, 5))
+                .sidelinedLag(lagAt(values, 6))
+                .deadLag(lagAt(values, 7))
+                .expiryHeadroom(lagAt(values, 8))
+                .backpressure(backpressureAt(values, 9))
                 .build()));
+    }
+
+    private static long maxDepth(final Backpressure backpressure) {
+        return Objects.isNull(backpressure) ? UNKNOWN : backpressure.getMaxDepth();
+    }
+
+    private static long warnAtPct(final Backpressure backpressure) {
+        return Objects.isNull(backpressure) ? UNKNOWN : backpressure.getWarnAtPct();
+    }
+
+    private static Backpressure backpressureAt(final List<Long> values, final int index) {
+        return values.size() > index + 1 && values.get(index) != UNKNOWN
+                ? backpressure(values.get(index), values.get(index + 1))
+                : null;
+    }
+
+    private static Backpressure backpressure(final long maxDepth, final long warnAtPct) {
+        return Backpressure.builder().maxDepth(maxDepth).warnAtPct((int) warnAtPct).build();
+    }
+
+    /** Null clears both bins. */
+    private static List<Bin> backpressureBins(final Backpressure backpressure) {
+        return Objects.isNull(backpressure)
+                ? List.of(Bin.asNull(MAX_DEPTH_BIN), Bin.asNull(WARN_AT_PCT_BIN))
+                : List.of(new Bin(MAX_DEPTH_BIN, backpressure.getMaxDepth()),
+                        new Bin(WARN_AT_PCT_BIN, backpressure.getWarnAtPct()));
+    }
+
+    private static long orUnknown(final Long seconds) {
+        return Objects.isNull(seconds) ? UNKNOWN : seconds;
+    }
+
+    /** Snapshots written before these fields existed are shorter. */
+    private static long valueAt(final List<Long> values, final int index) {
+        return values.size() > index ? values.get(index) : 0L;
+    }
+
+    private static Long lagAt(final List<Long> values, final int index) {
+        return values.size() > index && values.get(index) != UNKNOWN ? values.get(index) : null;
     }
 
     private QueueEntity buildQueueEntity(final Record record) {
@@ -424,7 +522,30 @@ public final class AerospikeQueueService implements QueueService {
                 .sweepDuration(record.getLong(SWEEP_DURATION_BIN))
                 .handlerTimeout(record.getLong(HANDLER_TIMEOUT_BIN))
                 .batchingConfig(batchingConfig)
+                .queueType(queueType(record.getString(QUEUE_TYPE_BIN)))
+                .maxAttempts(record.getInt(MAX_ATTEMPTS_BIN))
+                .backpressure(record.bins.containsKey(MAX_DEPTH_BIN)
+                        ? backpressure(record.getLong(MAX_DEPTH_BIN), record.bins.containsKey(WARN_AT_PCT_BIN)
+                                ? record.getLong(WARN_AT_PCT_BIN) : Backpressure.DEFAULT_WARN_AT_PCT)
+                        : null)
+                .dedupeWindow(record.getInt(DEDUPE_WINDOW_BIN))
+                .deliveryProfile(deliveryProfile(record.getString(DELIVERY_PROFILE_BIN)))
                 .build();
+    }
+
+    private static DeliveryProfile deliveryProfile(final String stored) {
+        return Objects.isNull(stored) ? DeliveryProfile.STANDARD : DeliveryProfile.valueOf(stored);
+    }
+
+    private static QueueType queueType(final String stored) {
+        return Objects.isNull(stored) ? QueueType.EPHEMERAL : QueueType.valueOf(stored);
+    }
+
+    /** Never creates a record: a queue removed meanwhile must not come back as a stray one. */
+    private WritePolicy updatePolicy() {
+        final WritePolicy writePolicy = createWritePolicy(DO_NOT_UPDATE_TTL);
+        writePolicy.recordExistsAction = RecordExistsAction.UPDATE_ONLY;
+        return writePolicy;
     }
 
     private WritePolicy createWritePolicy(final int ttl) {
@@ -436,7 +557,8 @@ public final class AerospikeQueueService implements QueueService {
 
     private void createIndex(final String indexName, final String bin, final IndexType indexType) {
         try {
-            client.createIndex(null, namespace, setName, indexName, bin, indexType).waitTillComplete();
+            // The client's default poll is 1 s, which every manager start would otherwise pay.
+            client.createIndex(null, namespace, setName, indexName, bin, indexType).waitTillComplete(INDEX_POLL_MS);
         } catch (AerospikeException e) {
             if (e.getResultCode() == 200) {
                 log.info("Ignoring index creation. Index seems to be already present");

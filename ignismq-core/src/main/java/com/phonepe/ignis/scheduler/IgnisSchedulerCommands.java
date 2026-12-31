@@ -122,6 +122,22 @@ public final class IgnisSchedulerCommands {
     }
 
     /**
+     * Stops starting runs, lets running ones finish, and waits up to {@code timeoutMillis}.
+     *
+     * @return true when every running task finished in time.
+     */
+    public boolean drain(final long timeoutMillis) {
+        executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        executor.shutdown();
+        try {
+            return executor.awaitTermination(timeoutMillis, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /**
      * Stops accepting work and waits for running tasks to finish.
      * <p>
      * Idempotent, and safe to call without a preceding schedule. Interrupts rather than waits out a

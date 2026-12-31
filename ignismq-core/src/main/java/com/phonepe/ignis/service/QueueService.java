@@ -16,6 +16,7 @@
 
 package com.phonepe.ignis.service;
 
+import com.phonepe.ignis.common.Backpressure;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.metric.QueueStatsStore;
 
@@ -39,6 +40,11 @@ public sealed interface QueueService extends QueueStatsStore permits AerospikeQu
     void updateConcurrency(final String name, final int concurrency);
 
     void updateShovelConfig(final String name, final int shovelConcurrency, final int shovelTimeInterval);
+
+    void updateShards(final String name, final int shards);
+
+    /** {@code backpressure} null removes the limit. */
+    void updateBackpressure(final String name, final Backpressure backpressure);
 
     Map<String, QueueEntity> getQueues(final boolean active);
 

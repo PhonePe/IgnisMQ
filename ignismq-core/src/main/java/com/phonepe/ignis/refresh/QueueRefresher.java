@@ -16,6 +16,7 @@
 
 package com.phonepe.ignis.refresh;
 
+import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.service.QueueService;
 import com.phonepe.ignis.utils.Constants;
@@ -56,7 +57,8 @@ public final class QueueRefresher {
 
     /** A queue past its expiry; evaluated here because the store has no clock of its own. */
     public static boolean hasExpired(final QueueEntity entity) {
-        return entity.getCreatedAt() + (entity.getQueueExpiry() * 1000L) <= System.currentTimeMillis();
+        return entity.type() != QueueType.PERSISTENT
+                && entity.getCreatedAt() + (entity.getQueueExpiry() * 1000L) <= System.currentTimeMillis();
     }
 
     /**
@@ -97,7 +99,8 @@ public final class QueueRefresher {
     }
 
     /**
-     * Concurrency and shovel configuration are the two things editable on a running queue.
+     * Concurrency and shovel configuration are applied to the running queue; a shard increase
+     * rebuilds it, which applies everything else stored too.
      */
     private void resize(final Map<String, QueueEntity> active, final Set<String> liveBefore) {
         liveBefore.stream()
@@ -107,9 +110,22 @@ public final class QueueRefresher {
                     if (Objects.isNull(queue)) {
                         return;
                     }
+                    if (active.get(queueName).getShards() > queue.getShards()) {
+                        rebuild(queueName, active.get(queueName));
+                        return;
+                    }
                     applyConcurrency(queue, active.get(queueName).getConcurrency());
                     applyShovelConfig(queue, active.get(queueName));
                 });
+    }
+
+    /** A failed rebuild leaves the queue out of the live set; the next pass adopts it again. */
+    private void rebuild(final String queueName, final QueueEntity entity) {
+        try {
+            lifecycle.rebuild(queueName, entity);
+        } catch (Exception e) {
+            log.error("Error rebuilding queue '{}' with {} shards", queueName, entity.getShards(), e);
+        }
     }
 
     private void applyConcurrency(final RefreshableQueue queue, final int wanted) {
@@ -156,5 +172,8 @@ public final class QueueRefresher {
         void adopt(String queueName, QueueEntity entity);
 
         void deactivate(String queueName);
+
+        /** Replaces the running queue with one built from {@code entity}. */
+        void rebuild(String queueName, QueueEntity entity);
     }
 }

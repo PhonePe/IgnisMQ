@@ -222,6 +222,19 @@ queue.publish(OrderEvent.builder()
         .build());
 ```
 
+### Message id and headers
+
+Every message gets an id (a time-ordered UUID), its publish time and an attempt count. To choose
+the id yourself (a business key keeps the same id when a publish is retried) or add headers:
+
+```java
+queue.publish(Message.<OrderEvent>builder()
+        .id(order.getOrderId())                 // optional; generated when null
+        .headers(Map.of("traceId", traceId))    // optional
+        .payload(order)
+        .build());
+```
+
 ### Different Message Types
 
 Any Jackson-serializable Java object works as a message:
@@ -324,6 +337,30 @@ public interface MessageHandler<M> {
 | `handle(M)` | Each message, when the queue has **no** `batchingConfig` | Message acknowledged and deleted | Message sidelined for retry |
 | `handle(List<M>)` | Each flushed batch, when the queue **has** a `batchingConfig` | All messages in the batch acknowledged and deleted | All messages in the batch sidelined for retry |
 | `getIgnorableExceptions()` | Exception thrown during handling | — | Exceptions in this set are swallowed: the message is **deleted**, not sidelined |
+
+### Reading message metadata
+
+To see the id, attempt count, publish time, headers or last error, override the envelope methods.
+ignisMQ always calls these; by default they unwrap the payload and call `handle`.
+
+```java
+@Override
+public boolean handleEnvelope(Envelope<OrderEvent> envelope) {
+    if (alreadyProcessed(envelope.getId())) {   // idempotency
+        return true;
+    }
+    return process(envelope.getPayload(), envelope.getAttempt());
+}
+
+@Override
+public boolean handleEnvelopes(List<Envelope<OrderEvent>> envelopes) {
+    return envelopes.stream().allMatch(this::handleEnvelope);
+}
+```
+
+!!! warning "Override both"
+    Single-message queues call `handleEnvelope`, batching queues call `handleEnvelopes`. Overriding
+    only one means the other mode never sees your code.
 
 ### Simple Handler
 
@@ -685,6 +722,25 @@ log.info("Publish mean: {} ms", publishTimer.mean(TimeUnit.MILLISECONDS));
 
 IgnisMQ uses time-to-live (TTL) values to manage the lifecycle of messages and queues.
 
+### Queue types
+
+| `queueType` | Lives | `queueExpiry` | `messageExpiry` |
+|---|---|---|---|
+| `EPHEMERAL` (default) | Until `queueExpiry` | Required (default 2 days), &ge; `messageExpiry` | Finite |
+| `PERSISTENT` | Until deleted | Must not be set | Finite, or `TimeToLive.never()` |
+
+```java
+manager.createQueue(CreateQueueRequest.builder()
+        .name("payment-events")
+        .queueType(QueueType.PERSISTENT)
+        .messageExpiry(new TimeToLive(TimeUnit.DAY, 7))   // or TimeToLive.never()
+        .concurrency(4)
+        .messageHandlerType("payment-handler")
+        .build());
+```
+
+A persistent queue's definition and bookkeeping never expire.
+
 ### TTL Configuration
 
 ```java
@@ -712,6 +768,8 @@ manager.createQueue(CreateQueueRequest.builder()
 | `DAY` | `new TimeToLive(TimeUnit.DAY, 7)` | 604,800 |
 
 ### TTL Rules and Behavior
+
+These rules apply to **ephemeral** queues; a persistent queue never expires.
 
 - **Queue metadata** is stored with TTL = `queueExpiry × 2`. This ensures metadata outlives both the queue and its messages to prevent Magazine identifier clashes.
 - **Validation**: `queueExpiry` must be ≥ `messageExpiry`. This is enforced at creation time.

@@ -68,6 +68,10 @@ public class IgnisMQSettings {
     @Builder.Default
     QueueDepthMetricsConfig queueDepthMetrics = QueueDepthMetricsConfig.builder().build();
 
+    /** On stop, how long consumers may finish claimed messages before being interrupted. */
+    @Builder.Default
+    long drainTimeoutMs = Constants.DEFAULT_DRAIN_TIMEOUT_IN_MS;
+
     public static IgnisMQSettings defaults() {
         return IgnisMQSettings.builder().build();
     }

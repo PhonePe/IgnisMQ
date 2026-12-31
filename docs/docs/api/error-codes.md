@@ -14,9 +14,10 @@ Complete error code reference for IgnisMQ.
 | `AEROSPIKE_ERROR` | Aerospike failure | `AerospikeQueueService` | Network/timeout/namespace | Check connectivity, retries |
 | `INVALID_REQUEST` | Validation failed | `createQueue()` | `queueExpiry < messageExpiry`, or a TTL over the allowed maximum. **Bean-validation annotations such as `@NotBlank` are not run by `createQueue`** | Fix request |
 | `MAX_ALLOWED_CONSUMERS_EXCEEDED` | Consumer or shovel cap | `createConsumers`/`increaseConsumers`/`createShovel` | Total would exceed 100 | Reduce concurrency |
-| `INVALID_SHOVEL_TIME_INTERVAL` | Bad interval | `scheduleShoveling()`/`createQueue()` | >86400, or negative. `shovel(int)` passes a fixed `0` and cannot raise it | Use 0..86400 |
+| `INVALID_SHOVEL_TIME_INTERVAL` | Bad interval | `scheduleShoveling()`/`createQueue()` | >86400, or negative. `shovelSidelinedMessages(int)` passes a fixed `0` and cannot raise it | Use 0..86400 |
 | `INVALID_MESSAGE_HANDLER` | Handler not found | `createQueue`/`refreshQueues` | `messageHandlerType` not registered | Register via `initialiseMessageHandlers()` |
 | `INTERNAL_ERROR` | Unexpected error | Various | Bug | Check logs |
+| `QUEUE_FULL` | Publish refused by backpressure | `publish()` | Queue depth (pending + sidelined + dead) at its `maxDepth` | Retry later with backoff; consume, shovel or purge dead; or raise the limit |
 
 ## IgnisMQException
 
@@ -40,6 +41,7 @@ attempt.
 | `INVALID_REQUEST` | `400` | The request itself is wrong |
 | `INVALID_SHOVEL_TIME_INTERVAL` | `400` | As above |
 | `INVALID_MESSAGE_HANDLER` | `400` | As above |
+| `QUEUE_FULL` | `429` | The queue is at its backpressure limit; retry later |
 | `NOT_IMPLEMENTED` | `501` | Unreachable today |
 | `AEROSPIKE_ERROR` | `503` | Not the caller's doing, and retryable — which `503` says and `500` does not |
 | `INTERNAL_ERROR` | `500` | Ours |

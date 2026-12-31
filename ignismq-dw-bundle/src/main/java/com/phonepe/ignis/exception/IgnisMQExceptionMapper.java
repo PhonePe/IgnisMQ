@@ -42,6 +42,8 @@ public final class IgnisMQExceptionMapper implements ExceptionMapper<IgnisMQExce
         statuses.put(ErrorCode.INVALID_REQUEST, 400);
         statuses.put(ErrorCode.INVALID_SHOVEL_TIME_INTERVAL, 400);
         statuses.put(ErrorCode.INVALID_MESSAGE_HANDLER, 400);
+        // The caller should back off and retry; the queue drains on its own.
+        statuses.put(ErrorCode.QUEUE_FULL, 429);
         statuses.put(ErrorCode.NOT_IMPLEMENTED, 501);
         // Retryable and not the caller's doing, which 503 says and 500 does not.
         statuses.put(ErrorCode.AEROSPIKE_ERROR, 503);

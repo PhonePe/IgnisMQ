@@ -16,6 +16,7 @@
 
 package com.phonepe.ignis.refresh;
 
+import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.service.QueueService;
 import com.phonepe.ignis.utils.Constants;
@@ -56,7 +57,8 @@ public final class QueueRefresher {
 
     /** A queue past its expiry; evaluated here because the store has no clock of its own. */
     public static boolean hasExpired(final QueueEntity entity) {
-        return entity.getCreatedAt() + (entity.getQueueExpiry() * 1000L) <= System.currentTimeMillis();
+        return entity.type() != QueueType.PERSISTENT
+                && entity.getCreatedAt() + (entity.getQueueExpiry() * 1000L) <= System.currentTimeMillis();
     }
 
     /**

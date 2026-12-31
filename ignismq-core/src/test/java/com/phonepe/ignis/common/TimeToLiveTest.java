@@ -60,4 +60,16 @@ class TimeToLiveTest {
         assertEquals(Constants.MAX_DURATION_ALLOWED_IN_SECONDS, ttl.toSeconds());
         assertTrue(ttl.isValid());
     }
+
+    @Test
+    void neverIsMinusOneSecondsAndValid() {
+        assertTrue(TimeToLive.never().isValid());
+        assertEquals(-1, TimeToLive.never().toSeconds());
+    }
+
+    @Test
+    void zeroAndOtherNegativeDurationsAreInvalid() {
+        assertFalse(new TimeToLive(TimeUnit.DAY, 0).isValid());
+        assertFalse(new TimeToLive(TimeUnit.DAY, -2).isValid());
+    }
 }

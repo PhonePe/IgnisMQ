@@ -18,7 +18,7 @@ meter. Tag values come from closed sets, so cardinality is `queue count x a cons
 | Tag | Values |
 |---|---|
 | `queue` | Queue name |
-| `outcome` | `success`, `failure`, `acked`, `sidelined`, `ignored`, `timeout`, `saturated`, `retried`, `fatal` — depends on the meter |
+| `outcome` | `success`, `failure`, `acked`, `sidelined`, `ignored`, `requeued`, `dead`, `clean`, `timeout`, `saturated`, `retried`, `fatal` — depends on the meter |
 | `reason` | `rejected`, `exception`, `unreadable`, `timeout`, `saturated`, `sideline_refused` |
 | `result` | `message`, `empty` |
 | `magazine` | `main`, `sideline` |
@@ -47,9 +47,11 @@ IgnisMQ also passes its `MeterRegistry` to Magazine, so `magazine.*` meters appe
 
 | Meter | Type | Tags | Measures |
 |---|---|---|---|
-| `ignismq.publish` | Timer | `queue`, `outcome` | One `publish()` call: serialisation plus the storage write |
+| `ignismq.publish` | Timer | `queue`, `outcome` | One `publish()` call: serialisation plus the storage write. A publish refused by backpressure is not recorded here |
+| `ignismq.publish.rejected` | Counter | `queue` | Publishes refused with `QUEUE_FULL` (backpressure). Registered on first use. **Alert on this** |
+| `ignismq.publish.depth.warn` | Counter | `queue` | Publishes accepted while the queue was past its backpressure warn threshold. Registered on first use |
 | `ignismq.consume` | Timer | `queue` | **Processing one batch after it has been claimed.** See the scope note below |
-| `ignismq.messages` | Counter | `queue`, `outcome` | Terminal disposition per message: `acked`, `sidelined` or `ignored` |
+| `ignismq.messages` | Counter | `queue`, `outcome` | Terminal disposition per message: `acked`, `sidelined`, `ignored`, `requeued` (interrupted by a drain timeout on `stop()` and put back on the main queue), or `dead` (reached `maxAttempts`; **alert on this**) |
 | `ignismq.poll` | Counter | `queue`, `result` | Whether a poll returned work. A high `empty` rate means consumers are over-provisioned for the traffic. `busy` (registered on first use) is a poll that hit a transient storage failure (KEY_BUSY, timeout, retries exhausted) and paused the queue's polls for 1-3 s. Idle backoff (`consumer.idleMaxPauseMs`) lowers the `empty` rate on idle queues: skipped ticks are not polls |
 | `ignismq.sideline` | Counter | `queue`, `reason` | Why a message was sidelined, including `sideline_refused` |
 | `ignismq.consumer.budget.exhausted` | Counter | `queue` | A consumer handed its thread back with work still waiting |
@@ -101,6 +103,12 @@ so each queue appears once: aggregate with `max`, not `sum`, to ride over a lead
 | `ignismq.queue.consumed` | Lifetime messages consumed |
 | `ignismq.queue.sidelined` | Messages currently in the sideline queue |
 | `ignismq.queue.shovelled` | Messages moved back out of the sideline |
+| `ignismq.queue.dead` | Messages in the dead store (reached `maxAttempts`) |
+| `ignismq.queue.lag` | Seconds the **oldest message currently waiting** has waited since it was published. Not the oldest message ever; absent when the queue is empty or its oldest messages predate envelopes |
+| `ignismq.queue.sidelined.lag` | Seconds the oldest sidelined message has waited since it was sidelined |
+| `ignismq.queue.dead.lag` | Seconds the oldest dead message has been dead |
+| `ignismq.queue.expiry.headroom` | `messageExpiry − lag`: seconds until the oldest waiting message expires unconsumed. Absent when messages never expire |
+| `ignismq.queue.max.depth` | The backpressure `maxDepth`. Absent for queues without a limit. Compare with depth + sidelined + dead |
 | `ignismq.queue.consumers` | Consumers this process is running for the queue |
 
 !!! note "Deactivated queues stop reporting"
@@ -112,10 +120,12 @@ so each queue appears once: aggregate with `max`, not `sum`, to ride over a lead
 | Meter | Type | Tags | Measures |
 |---|---|---|---|
 | `ignismq.queue.create` | Timer | `outcome` | Queue creation |
+| `ignismq.drain` | Timer | `outcome` | How long `stop()` waited for in-flight messages. `clean`: everything finished; `timeout`: some were interrupted and requeued. Mostly `timeout` means `drainTimeoutMs` is shorter than your handlers |
 | `ignismq.queue.refresh` | Timer | `outcome` | One watcher pass reconciling queues against the database |
 | `ignismq.sweep` | Timer | `queue`, `magazine`, `outcome` | One sweep pass over one magazine. **Failures are timed too** — refusing immediately and dying half way through a scan are different faults with the same outcome tag |
 | `ignismq.sweep.rehomed` | Counter | `queue`, `magazine` | Abandoned messages moved to the sideline |
 | `ignismq.shovel` | Timer | `queue`, `outcome` | One shovel pass |
+| `ignismq.shovel.failed` | Counter | `queue` | Messages the shovel could neither move to the queue nor return to the sideline; left for the sweeper |
 | `ignismq.shovel.moved` | Counter | `queue` | Messages the shovel re-homed. Counts the re-append-to-sideline fallback too, so it is "moved somewhere safe", not strictly "moved to main" |
 
 ## Pools

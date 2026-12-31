@@ -1,10 +1,23 @@
-# Upgrading to 2.0
+# Upgrading
+
+## Upgrading to 2.2
+
+Requires Magazine 2.2.0. Changes that need action:
+
+| Area | Change |
+|---|---|
+| API | Renamed on `IQueue`: `getUnconsumedCount` → `getPendingMessageCount`, `shovel(int)` → `shovelSidelinedMessages(int)`. New: `getSidelinedMessageCount`, dead-message methods |
+| Behaviour | **New queues get `maxAttempts = 5`**: after 5 failed deliveries a message goes to the dead store instead of being retried forever. Set `maxAttempts(-1)` for the old behaviour. Existing queues stay unlimited |
+| Console | Reading message payloads needs the new role `ignismq_read_messages` |
+| Behaviour | A queue with `backpressure` refuses `publish` at its max depth with `IgnisMQException(QUEUE_FULL)` (HTTP 429). Off unless configured; publishers of such queues must handle it |
+
+## Upgrading to 2.0
 
 2.0 is a breaking release. Nothing here is accidental, but several changes are silent — the code
 still compiles, or the configuration still loads, and the behaviour is different. Those are marked
 **silent** and are the ones worth reading carefully.
 
-## At a glance
+### At a glance
 
 | Area | Change |
 |---|---|
@@ -27,7 +40,7 @@ still compiles, or the configuration still loads, and the behaviour is different
 
 ---
 
-## Constructors and lifecycle
+### Constructors and lifecycle
 
 `IgnisMQManager` now takes an `IgnisMQSettings` as its final argument. Pass `null` for defaults.
 
@@ -51,7 +64,7 @@ regresses. If you were registering these with Dropwizard's lifecycle directly, u
 **`stop()` now releases the scheduler pools**, and leaves a `StorageClient` you supplied open — the
 manager only closes what it built.
 
-## Metrics
+### Metrics
 
 Core accepts a Micrometer `MeterRegistry`. The Dropwizard bridge lives in `ignismq-dw-bundle`, so a
 Dropwizard application passes `environment.metrics()` to the bundle and gets the same metrics
@@ -89,7 +102,7 @@ Magazine 2.0.2 also cuts fire-history writes to at most one batch per magazine p
 `magazine.aerospike.calls{operation=write_fire_history}` drops sharply, and the sweeper sees
 abandoned messages about one checkpoint window (`sweepDuration / 8`) later.
 
-## Threading — the silent one
+### Threading — the silent one
 
 !!! danger "`concurrency` is now a target, not a guarantee. **Silent.**"
     Under 1.x, `concurrency: 4` meant four `java.util.Timer` threads dedicated to that queue. It now
@@ -101,7 +114,7 @@ abandoned messages about one checkpoint window (`sweepDuration / 8`) later.
 
 The 2-minute cold start before the first consume is also gone — consumers now start after 1 second.
 
-## Handler execution — the other silent one
+### Handler execution — the other silent one
 
 !!! danger "Handlers are now bounded. **Silent.**"
     A handler that exceeds `handlerTimeoutInMins` (default 10) has its worker thread taken back and
@@ -118,7 +131,7 @@ The 2-minute cold start before the first consume is also gone — consumers now 
 the batch is sidelined under `reason=saturated` and never runs. This sheds work visibly instead of
 silently losing the bound. Alert on `ignismq.handler.executions{mode=refused}`.
 
-## Storage format
+### Storage format
 
 **The `fireTS` bin is gone, and so is `addFireTimestamp()`.** The sweeper now works from shard-level
 [delivery-time watermarks](backends/aerospike.md#delivery-time-watermarks) instead of a per-message
@@ -130,7 +143,7 @@ Existing records keep their stale `fireTS` bin; nothing reads it. It disappears 
 **default** — not to zero. This matters more than it looks: zero would be clamped to a 1 ms floor and
 every batch on every pre-existing queue would time out instantly.
 
-## String payloads arrive as published — the third silent one
+### String payloads arrive as published — the third silent one
 
 !!! danger "A `String` or primitive queue now receives what was published. **Silent.**"
     POJO queues are unaffected, and always were correct.
@@ -156,7 +169,7 @@ it will now corrupt the message. Handlers that simply used the value need no cha
 A literal `int.class` queue was separately broken — it threw `ClassCastException` on every message,
 while boxed `Integer` always worked — and now behaves as `Integer.class` already did.
 
-## Aerospike load: defaults that changed
+### Aerospike load: defaults that changed
 
 All tunable through `IgnisMQSettings` (see [configuration](api/configuration.md#ignismqsettings)).
 
@@ -182,7 +195,7 @@ All tunable through `IgnisMQSettings` (see [configuration](api/configuration.md#
 - **KEY_BUSY and other transient failures pause a queue's polls for 1-3 s** and log one WARN per
   minute per queue instead of an ERROR with a stack per event.
 
-## Correctness changes you are unlikely to object to
+### Correctness changes you are unlikely to object to
 
 - **A message is no longer deleted when the sideline transfer failed.** In 1.x the source record was
   deleted regardless, so a failing sideline destroyed the only copy. It is now left for the sweeper.
@@ -195,7 +208,7 @@ All tunable through `IgnisMQSettings` (see [configuration](api/configuration.md#
   but the **violation property path changes**, which is visible to Jersey clients parsing validation
   errors.
 
-## Recommended order
+### Recommended order
 
 1. Raise `handlerTimeoutInMins` for any queue with slow handlers, and check it against
    `sweepDurationInMins`.
@@ -210,7 +223,7 @@ All tunable through `IgnisMQSettings` (see [configuration](api/configuration.md#
 
 ---
 
-## The bundle takes a context, not five methods
+### The bundle takes a context, not five methods
 
 
 `IgnisMQBundle` had four abstract methods plus an overridable `getSettings`. It now has one:
@@ -248,7 +261,7 @@ nobody.
 
 ---
 
-## A non-batching queue now calls `handle(M)`
+### A non-batching queue now calls `handle(M)`
 
 `MessageHandler` has always declared both `handle(M)` and `handle(List<M>)`. Only the `List` overload
 was ever called - including for queues with no `batchingConfig`, which received a one-element list.
@@ -274,7 +287,7 @@ Queues **with** a `batchingConfig` are unaffected: they still receive `handle(Li
 
 ---
 
-## The consumer and shovel caps are reachable
+### The consumer and shovel caps are reachable
 
 `MAX_CONSUMERS_ALLOWED` is 100, and the guard rejected a request that *reached* it, so 99 was the
 real maximum. `CreateQueueRequest.concurrency` is annotated `@Max(100)`, so `concurrency: 100`
@@ -285,7 +298,7 @@ shovels. Nothing that worked before stops working.
 
 ---
 
-## A message that fails to deserialise is dealt with once
+### A message that fails to deserialise is dealt with once
 
 **Silent, and it fixes two defects on the same path.**
 
@@ -307,7 +320,7 @@ Nothing to do. If you counted on an empty `handle(List<M>)` call as a signal, it
 
 ---
 
-## Unreadable payloads have their own sideline reason
+### Unreadable payloads have their own sideline reason
 
 **Silent, and it will move numbers on an existing dashboard.**
 
@@ -329,7 +342,7 @@ message dropped without any sideline at all, exactly as before.
 
 ---
 
-## `IgnisMQException` no longer always means 500
+### `IgnisMQException` no longer always means 500
 
 **Silent, application-wide, and it will move your 5xx rate.**
 
@@ -357,7 +370,7 @@ is a plain `@Provider` you can choose not to register if you build your own wiri
 
 ---
 
-## The bundle mounts a console
+### The bundle mounts a console
 
 **New endpoints appear in your application**, which is worth knowing before a deploy rather than
 after:

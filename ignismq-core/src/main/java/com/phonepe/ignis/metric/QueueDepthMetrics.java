@@ -24,6 +24,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -40,7 +41,9 @@ import java.util.function.ToDoubleFunction;
 @Slf4j
 public final class QueueDepthMetrics {
     private static final List<String> GAUGES = List.of(IgnisMetrics.QUEUE_DEPTH, IgnisMetrics.QUEUE_PUBLISHED,
-            IgnisMetrics.QUEUE_CONSUMED, IgnisMetrics.QUEUE_SIDELINED, IgnisMetrics.QUEUE_SHOVELLED);
+            IgnisMetrics.QUEUE_CONSUMED, IgnisMetrics.QUEUE_SIDELINED, IgnisMetrics.QUEUE_SHOVELLED,
+            IgnisMetrics.QUEUE_DEAD, IgnisMetrics.QUEUE_LAG, IgnisMetrics.QUEUE_SIDELINED_LAG,
+            IgnisMetrics.QUEUE_DEAD_LAG, IgnisMetrics.QUEUE_EXPIRY_HEADROOM, IgnisMetrics.QUEUE_MAX_DEPTH);
 
     private final IgnisMetrics metrics;
     private final Supplier<List<QueueStat>> compute;
@@ -53,6 +56,8 @@ public final class QueueDepthMetrics {
     /** Deactivated here but still in the snapshot until the next publish; never re-gauged. */
     private final Set<String> retired = ConcurrentHashMap.newKeySet();
     private final AtomicReference<Map<String, QueueStat>> snapshot = new AtomicReference<>(Map.of());
+    /** When the snapshot was last read successfully; 0 before the first read. */
+    private final AtomicLong readAt = new AtomicLong();
 
     /**
      * @param compute reads the depth of every queue held here; called on the leader only.
@@ -82,6 +87,16 @@ public final class QueueDepthMetrics {
         return List.copyOf(snapshot.get().values());
     }
 
+    /**
+     * One queue from the last shared snapshot; null when it is not in it, or when reads have been
+     * failing for {@link Constants#QUEUE_DEPTH_TTL_FACTOR} read intervals, so a stale FULL cannot
+     * refuse publishes forever. Reads no storage.
+     */
+    public QueueStat stat(final String queueName) {
+        final long staleAfter = config.getReadIntervalMs() * Constants.QUEUE_DEPTH_TTL_FACTOR;
+        return System.currentTimeMillis() - readAt.get() > staleAfter ? null : snapshot.get().get(queueName);
+    }
+
     /** Leader only: computes every queue's depth and writes the shared snapshot. */
     public void publish() {
         if (!leader.getAsBoolean()) {
@@ -100,6 +115,7 @@ public final class QueueDepthMetrics {
             final Map<String, QueueStat> loaded = new HashMap<>();
             store.getQueueStats().forEach(stat -> loaded.put(stat.getName(), stat));
             snapshot.set(Map.copyOf(loaded));
+            readAt.set(System.currentTimeMillis());
         } catch (Exception e) {
             log.warn("Could not read queue depth; serving the previous snapshot", e);
         }
@@ -134,12 +150,25 @@ public final class QueueDepthMetrics {
         gauge(IgnisMetrics.QUEUE_CONSUMED, tags, queueName, QueueStat::getConsumed);
         gauge(IgnisMetrics.QUEUE_SIDELINED, tags, queueName, QueueStat::getSidelined);
         gauge(IgnisMetrics.QUEUE_SHOVELLED, tags, queueName, QueueStat::getShovelled);
+        gauge(IgnisMetrics.QUEUE_DEAD, tags, queueName, QueueStat::getDead);
+        gauge(IgnisMetrics.QUEUE_LAG, tags, queueName, stat -> unknownAsNaN(stat.getLag()));
+        gauge(IgnisMetrics.QUEUE_SIDELINED_LAG, tags, queueName, stat -> unknownAsNaN(stat.getSidelinedLag()));
+        gauge(IgnisMetrics.QUEUE_DEAD_LAG, tags, queueName, stat -> unknownAsNaN(stat.getDeadLag()));
+        gauge(IgnisMetrics.QUEUE_EXPIRY_HEADROOM, tags, queueName,
+                stat -> unknownAsNaN(stat.getExpiryHeadroom()));
+        gauge(IgnisMetrics.QUEUE_MAX_DEPTH, tags, queueName, stat -> Objects.isNull(stat.getBackpressure())
+                ? Double.NaN : stat.getBackpressure().getMaxDepth());
     }
 
     private void removeGauges(final String queueName) {
         gauged.remove(queueName);
         final Tags tags = Tags.of(IgnisMetrics.TAG_QUEUE, queueName);
         GAUGES.forEach(name -> metrics.remove(name, tags));
+    }
+
+    /** NaN is dropped by registries, so an empty store reports no lag rather than zero. */
+    private static double unknownAsNaN(final Long seconds) {
+        return Objects.isNull(seconds) ? Double.NaN : seconds;
     }
 
     private void gauge(final String name, final Tags tags, final String queueName,

@@ -114,6 +114,8 @@ class QueueMetersTest {
         meters.recordHandler(1L, IgnisMetrics.REASON_SATURATED);
         meters.recordShovel(1L, IgnisMetrics.SUCCESS);
         meters.recordShovel(1L, IgnisMetrics.FAILURE);
+        meters.publishRejected();
+        meters.publishDepthWarn();
     }
 
     @Test

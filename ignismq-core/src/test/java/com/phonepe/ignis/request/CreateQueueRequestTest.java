@@ -16,6 +16,7 @@
 
 package com.phonepe.ignis.request;
 
+import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.common.TimeToLive;
 import com.phonepe.ignis.common.TimeUnit;
 import com.phonepe.ignis.config.BatchingConfig;
@@ -149,5 +150,81 @@ class CreateQueueRequestTest {
                 .build();
 
         assertEquals(3, request.getHandlerTimeoutInMins());
+    }
+
+    @Test
+    void queueTypeDefaultsToEphemeralWithADefaultQueueExpiry() {
+        CreateQueueRequest request = CreateQueueRequest.builder()
+                .name("QUEUE_1").concurrency(5).messageHandlerType("handler").build();
+
+        assertEquals(QueueType.EPHEMERAL, request.getQueueType());
+        assertNotNull(request.getQueueExpiry());
+        assertEquals(request.getQueueExpiry().toSeconds(), request.queueExpirySeconds());
+        assertTrue(request.isValid());
+    }
+
+    @Test
+    void persistentQueueHasNoQueueExpiryAndIsValid() {
+        CreateQueueRequest request = CreateQueueRequest.builder()
+                .name("QUEUE_1").concurrency(5).messageHandlerType("handler")
+                .queueType(QueueType.PERSISTENT)
+                .messageExpiry(TimeToLive.builder().timeUnit(TimeUnit.DAY).duration(7).build())
+                .build();
+
+        assertNull(request.getQueueExpiry(), "a persistent queue must not get a default queue expiry");
+        assertEquals(Constants.NEVER_EXPIRE, request.queueExpirySeconds());
+        assertTrue(request.isValid());
+    }
+
+    @Test
+    void neverExpiringMessagesAreAllowedOnlyOnPersistentQueues() {
+        assertTrue(CreateQueueRequest.builder().name("Q").concurrency(1).messageHandlerType("h")
+                .queueType(QueueType.PERSISTENT).messageExpiry(TimeToLive.never()).build().isValid());
+        assertFalse(CreateQueueRequest.builder().name("Q").concurrency(1).messageHandlerType("h")
+                .messageExpiry(TimeToLive.never()).build().isValid());
+    }
+
+    @Test
+    void maxAttemptsDefaultsToFiveAndAcceptsUnlimited() {
+        assertEquals(Constants.DEFAULT_MAX_ATTEMPTS,
+                CreateQueueRequest.builder().name("Q").concurrency(1).messageHandlerType("h").build().getMaxAttempts());
+        assertTrue(CreateQueueRequest.builder().name("Q").concurrency(1).messageHandlerType("h")
+                .maxAttempts(-1).build().isValid());
+        assertFalse(CreateQueueRequest.builder().name("Q").concurrency(1).messageHandlerType("h")
+                .maxAttempts(0).build().isValid());
+    }
+
+    @Test
+    void persistentQueueWithAQueueExpiryIsInvalid() {
+        CreateQueueRequest request = CreateQueueRequest.builder()
+                .name("QUEUE_1").concurrency(5).messageHandlerType("handler")
+                .queueType(QueueType.PERSISTENT)
+                .queueExpiry(TimeToLive.builder().timeUnit(TimeUnit.DAY).duration(30).build())
+                .build();
+
+        assertFalse(request.isValid());
+    }
+
+    @Test
+    void persistentQueueStillCapsMessageExpiry() {
+        CreateQueueRequest request = CreateQueueRequest.builder()
+                .name("QUEUE_1").concurrency(5).messageHandlerType("handler")
+                .queueType(QueueType.PERSISTENT)
+                .messageExpiry(TimeToLive.builder().timeUnit(TimeUnit.DAY).duration(400).build())
+                .build();
+
+        assertFalse(request.isValid());
+    }
+
+    @Test
+    void persistentQueueDeserialisesFromJsonWithoutQueueExpiry() throws Exception {
+        CreateQueueRequest request = new com.fasterxml.jackson.databind.ObjectMapper().readValue(
+                "{\"name\":\"Q\",\"concurrency\":1,\"messageHandler\":\"h\",\"queueType\":\"PERSISTENT\","
+                        + "\"messageExpiry\":{\"timeUnit\":\"DAY\",\"duration\":3}}",
+                CreateQueueRequest.class);
+
+        assertEquals(QueueType.PERSISTENT, request.getQueueType());
+        assertNull(request.getQueueExpiry());
+        assertTrue(request.isValid());
     }
 }

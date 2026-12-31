@@ -17,13 +17,16 @@
 package com.phonepe.ignis.metric;
 
 import com.phonepe.ignis.config.QueueDepthMetricsConfig;
+import com.phonepe.ignis.utils.Constants;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -59,6 +62,23 @@ class QueueDepthMetricsTest {
             computes.incrementAndGet();
             return List.of(Q1);
         }, store, leader::get, CONFIG);
+    }
+
+    /** A snapshot that can no longer be read must not keep refusing publishes. */
+    @Test
+    void aStatIsServedOnlyWhileReadsSucceed() throws Exception {
+        final QueueDepthMetrics depth = depth(new IgnisMetrics(registry));
+        stored.set(List.of(Q1));
+        assertNull(depth.stat("Q1"), "nothing read yet");
+
+        depth.refresh();
+        assertEquals(Q1, depth.stat("Q1"));
+
+        final Field readAt = QueueDepthMetrics.class.getDeclaredField("readAt");
+        readAt.setAccessible(true);
+        ((AtomicLong) readAt.get(depth)).set(System.currentTimeMillis()
+                - CONFIG.getReadIntervalMs() * Constants.QUEUE_DEPTH_TTL_FACTOR - 1);
+        assertNull(depth.stat("Q1"));
     }
 
     @Test

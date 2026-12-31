@@ -18,6 +18,7 @@ package com.phonepe.ignis.common;
 
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * @author shantanu.tiwari
@@ -28,4 +29,14 @@ public interface MessageHandler<M> {
     boolean handle(M message) throws Exception;
 
     boolean handle(List<M> messages) throws Exception;
+
+    /** Override to see the message's metadata; by default hands over the payload. */
+    default boolean handleEnvelope(final Envelope<M> envelope) throws Exception {
+        return handle(envelope.getPayload());
+    }
+
+    /** Override to see the messages' metadata; by default hands over the payloads. */
+    default boolean handleEnvelopes(final List<Envelope<M>> envelopes) throws Exception {
+        return handle(envelopes.stream().map(Envelope::getPayload).collect(Collectors.toList()));
+    }
 }

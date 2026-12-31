@@ -98,9 +98,9 @@ public abstract class IgnisMQBundle<T extends Configuration> implements Configur
         environment.jersey().register(new IgnisMQResource(new IgnisMQService(ignisMQManager,
                 context.getClientId(), context.getFarmId(), context.getSettings(), meterRegistry,
                 console.getCacheSeconds())));
-        log.info("ignisMQ console mounted. Actions require role '{}' and deactivation requires '{}'; "
-                + "register your own authentication and grant them, or they stay closed.",
-                IgnisMQResource.OPERATE_ROLE, IgnisMQResource.DEACTIVATE_ROLE);
+        log.info("ignisMQ console mounted. Actions require role '{}', deactivation '{}' and reading message "
+                + "payloads '{}'; register your own authentication and grant them, or they stay closed.",
+                IgnisMQResource.OPERATE_ROLE, IgnisMQResource.DEACTIVATE_ROLE, IgnisMQResource.READ_MESSAGES_ROLE);
         if (console.isDashboardEnabled()) {
             new AssetsBundle("/ignisAssets/", DASHBOARD_PATH, "ignisIndex.html", "ignisAssets")
                     .run(config, environment);

@@ -31,7 +31,8 @@ Defines all properties of a queue at creation time.
 | `name`               | `String`         | *(required)*         | `@NotBlank`                  | Unique queue name.                                                                                   |
 | `shards`             | `Integer`        | `8`                  | `@Min(1)` `@Max(512)`       | Shards the queue is partitioned into. Fixed once the queue exists.                                   |
 | `messageExpiry`      | `TimeToLive`     | 2 days               | Must convert to &le; 31,536,000 s | How long an individual message is retained before expiring.                                           |
-| `queueExpiry`        | `TimeToLive`     | 2 days               | Must be &ge; `messageExpiry` | How long queue metadata is retained. Must be greater than or equal to `messageExpiry`.               |
+| `queueType`          | `QueueType`      | `EPHEMERAL`          | Fixed at creation            | `EPHEMERAL`: expires after `queueExpiry`. `PERSISTENT`: lives until deleted; must not set `queueExpiry`. |
+| `queueExpiry`        | `TimeToLive`     | 2 days (ephemeral); none (persistent) | Ephemeral: &ge; `messageExpiry`. Persistent: must be unset | How long an ephemeral queue lives.               |
 | `concurrency`        | `int`            | *(required)*         | `@Min(1)` `@Max(100)`       | Consumers for this queue, in **this** process. A target share of `workerThreads`, not dedicated threads. |
 | `messageHandlerType` | `String`         | *(required)*         | `@NotNull`                   | Identifier used to look up the registered `MessageHandler` for this queue.                           |
 | `shovelConfig`       | `ShovelConfig`   | `null` *(disabled)*  | —                            | If set, enables the shovelling process for retrying failed messages. See [ShovelConfig](#shovelconfig). |
@@ -53,6 +54,7 @@ Process-wide tunables, passed as the manager's last constructor argument. `null`
 | `consumer` | `ConsumerConfig` | see below | Consumer pause after a transient storage failure, and idle backoff. |
 | `magazine` | `MagazineConfig` | see below | Magazine storage tuning for every queue. |
 | `queueDepthMetrics` | `QueueDepthMetricsConfig` | see below | Leader-computed, shared queue depth. Always on. |
+| `drainTimeoutMs` | `long` | `10000` | On `stop()`, how long consumers may finish messages they already claimed (&ge; 0). Anything still running is interrupted and put back on the main queue unchanged (not counted as an attempt). Keep it below your pod / Dropwizard shutdown grace period. |
 
 ### RegistryConfig
 
@@ -78,6 +80,7 @@ Process-wide tunables, passed as the manager's last constructor argument. `null`
 | `fireHistoryEnabled` / `fireHistoryEntries` | `true` / `32` | Delivery-time checkpoints the sweeper relies on. Disabling them leaves the sweeper blind. |
 | `inFlightWriteWaitMs` | `1000` | How long a consumer waits on a claimed slot whose write is still in flight. |
 | `retry` | 3 attempts, 20-200 ms | Magazine's retry of transient Aerospike failures (capped exponential backoff, full jitter). |
+| `durableDelete` | `true` | Deletes leave tombstones, so consumed messages cannot reappear after a cold restart and deletes replicate over XDR. **Aerospike Enterprise only: set `false` on Community Edition.** |
 | `metadataMode` | `POINTERS_ONLY` | Applies only to magazines created from now on; an existing queue keeps its own. Every instance must run Magazine 2.0.2+ before the first such queue is created. |
 
 ### QueueDepthMetricsConfig
@@ -103,7 +106,8 @@ IgnisMQSettings.builder()
 
 ### Validation Rules
 
-- `queueExpiry` &ge; `messageExpiry` — the queue must live at least as long as its messages.
+- **Ephemeral:** `queueExpiry` &ge; `messageExpiry` — the queue must live at least as long as its messages.
+- **Persistent:** `queueExpiry` must not be set.
 - Both `messageExpiry` and `queueExpiry` must convert to &le; **31,536,000 seconds** (1 year) via `toSeconds()`.
 
 ---
@@ -290,7 +294,8 @@ manager.createQueue(request);
 ```
 
 !!! warning "Expiry Constraint"
-    `queueExpiry` must always be greater than or equal to `messageExpiry`. Violating this will cause a validation error at queue creation time.
+    For an `EPHEMERAL` queue, `queueExpiry` must be greater than or equal to `messageExpiry`. A
+    `PERSISTENT` queue must not set `queueExpiry`. Violations fail at queue creation time.
 
 !!! tip "Choosing Shard Count"
     The number of shards determines the maximum parallelism across your cluster. A good starting point is `number_of_instances * concurrency`. You can go higher but cannot change it after queue creation.

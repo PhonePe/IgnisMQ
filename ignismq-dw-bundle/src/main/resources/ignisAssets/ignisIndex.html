@@ -824,7 +824,8 @@
         ['handler timeout', duration(queue.handlerTimeoutMillis)],
         ['sweep window', duration(queue.sweepDurationMillis)],
         ['message expiry', duration(queue.messageExpirySeconds * 1000)],
-        ['queue expiry', duration(queue.queueExpirySeconds * 1000)],
+        ['queue type', (queue.queueType || 'EPHEMERAL').toLowerCase()],
+        ['queue expiry', queue.queueType === 'PERSISTENT' ? 'never' : duration(queue.queueExpirySeconds * 1000)],
         ['batching', queue.maxBatchSize === null ? 'off'
           : `${num(queue.maxBatchSize)} msgs / ${num(queue.maxWaitTimeSeconds)}s`],
         ['stored shovel', queue.shovelConcurrency === null ? 'none'
@@ -1198,7 +1199,8 @@
     const METER_INFO = {
       'ignismq.publish': 'How long it takes to publish one message and have it stored. Tagged with whether it worked.',
       'ignismq.consume': 'How long it takes to deal with the messages one poll returned: reading them, running your handler, then deleting them or moving them to the sideline.',
-      'ignismq.messages': 'Where each message ended up: acked (handled, then deleted), sidelined, or ignored.',
+      'ignismq.messages': 'Where each message ended up: acked (handled, then deleted), sidelined, ignored, or requeued (put back on the queue because shutdown interrupted it).',
+      'ignismq.drain': 'How long shutdown waited for in-flight messages. "timeout" means some were interrupted and put back on the queue.',
       'ignismq.poll': 'Whether a consumer found a message when it went looking. Mostly empty means you have more consumers than traffic to feed them.',
       'ignismq.sideline': 'Why messages were moved to the sideline - the handler rejected them, threw, or timed out; no thread was free; or the message could not be read.',
       'ignismq.consumer.budget.exhausted': 'A consumer gave its thread back while messages were still waiting. Now and then is by design; constantly means consumers are not keeping up.',

@@ -87,6 +87,19 @@ public final class IgnisSchedulers {
     }
 
     /**
+     * Stops scheduling, lets consumers and shovels finish what they claimed for up to
+     * {@code drainTimeoutMillis}, then {@link #stop()}s, interrupting whatever is still running.
+     *
+     * @return true when the drain finished before the timeout.
+     */
+    public boolean drainAndStop(final long drainTimeoutMillis) {
+        control.drain(0);
+        final boolean drained = worker.drain(drainTimeoutMillis);
+        stop();
+        return drained;
+    }
+
+    /**
      * Stops both pools, workers first.
      * <p>
      * Order matters: the watcher creates and scales consumers, so stopping the control pool last

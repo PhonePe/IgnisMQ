@@ -17,6 +17,8 @@
 package com.phonepe.ignis;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.phonepe.ignis.common.Envelope;
+import com.phonepe.ignis.common.Message;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.common.ShardDepth;
 
@@ -26,43 +28,46 @@ import java.util.List;
  * @author shantanu.tiwari
  */
 public sealed interface IQueue<M> permits MagazineQueue {
+
     /**
      * @param message to be published in queue.
      * @return true if successfully published in the queue.
      */
     boolean publish(final M message) throws JsonProcessingException;
 
-    /**
-     * @return remaining messages count that are yet to be consumed i.e publishedCount - consumedCount.
-     */
-    long getUnconsumedCount();
+    /** Publishes with an optional caller-supplied {@code id} and {@code headers}. */
+    boolean publish(final Message<M> message) throws JsonProcessingException;
 
-    /**
-     * publishedCount: No of messages published in the queue.
-     * consumedCount: No of consumed messages.
-     *
-     * @return QueueMetaData
-     */
+    /** Messages published and not yet consumed: published - consumed. */
+    long getPendingMessageCount();
+
+    /** Published, consumed, sidelined, shovelled and dead counts. Lag is not read here (null). */
     QueueMetaData getMetaData();
 
     /**
-     * The same published and consumed counts as {@link #getMetaData()}, split by shard of the main
-     * magazine.
-     * <p>
-     * Publishing picks a shard at random, so an even spread is the expected shape; a shard sitting
-     * far from the others is one whose consumers are not keeping up with it.
-     *
-     * @return one entry per shard, ordered by shard index.
+     * The published and consumed counts split by shard, ordered by shard index. Publishing picks a
+     * shard at random, so a shard far from the others is one whose consumers are behind.
      */
     List<ShardDepth> getShardDepths();
 
+    /** Messages waiting in the sideline to be shovelled back. */
+    long getSidelinedMessageCount();
+
     /**
-     * To shovel the messages from sideline magazine to main magazine explicitly without any delay.
-     * It will stop as soon as there is no data remaining in the magazine
-     * <p>
-     * This will be running on one instance of any distributed system. Watcher won't create shovel tasks across instances.
-     *
-     * @param concurrency: Number of consumers parallelly running to shovel the messages
+     * Moves sidelined messages back to the queue once, with {@code concurrency} parallel tasks on
+     * this instance; stops when the sideline is empty. Attempt counts are kept.
      */
-    void shovel(final int concurrency);
+    void shovelSidelinedMessages(final int concurrency);
+
+    /** Messages that reached the queue's attempt limit; 0 when the queue has none. */
+    long getDeadMessageCount();
+
+    /** Up to {@code limit} dead messages, without removing them. */
+    List<Envelope<M>> peekDeadMessages(int limit) throws JsonProcessingException;
+
+    /** Moves up to {@code count} dead messages back to the queue with a fresh attempt count. */
+    int replayDeadMessages(int count);
+
+    /** Deletes every dead message. */
+    int purgeDeadMessages();
 }

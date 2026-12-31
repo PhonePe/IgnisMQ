@@ -20,7 +20,9 @@ import com.phonepe.ignis.IQueue;
 import com.phonepe.ignis.IgnisMQManager;
 import com.phonepe.ignis.IgnisMQSettings;
 import com.phonepe.ignis.MagazineQueue;
+import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.common.QueueMetaData;
+import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.common.ShardDepth;
 import com.phonepe.ignis.entity.QueueEntity;
 import com.phonepe.ignis.exception.ErrorCode;
@@ -125,7 +127,7 @@ public final class ConsoleDemoApplication extends Application<ConsoleDemoConfigu
     public void run(final ConsoleDemoConfiguration configuration, final Environment environment) {
         // Demo only: both roles are granted unconditionally so the actions can be tried.
         environment.jersey().register(new GrantRoleFilter(
-                IgnisMQResource.OPERATE_ROLE, IgnisMQResource.DEACTIVATE_ROLE));
+                IgnisMQResource.OPERATE_ROLE, IgnisMQResource.DEACTIVATE_ROLE, IgnisMQResource.READ_MESSAGES_ROLE));
         environment.jersey().register(RolesAllowedDynamicFeature.class);
         environment.jersey().register(new IgnisMQExceptionMapper());
         final IgnisMQManager manager = manager();
@@ -234,7 +236,9 @@ public final class ConsoleDemoApplication extends Application<ConsoleDemoConfigu
                 .messageHandlerType(handler)
                 .createdAt(createdAt)
                 .messageExpiry(name.startsWith("SEND_") ? 86_400 : 172_800)
-                .queueExpiry(name.startsWith("SEND_") ? 604_800 : 2_592_000)
+                .queueExpiry(persistent(name) ? -1 : name.startsWith("SEND_") ? 604_800 : 2_592_000)
+                .queueType(persistent(name) ? QueueType.PERSISTENT : QueueType.EPHEMERAL)
+                .maxAttempts(persistent(name) ? 5 : 0)
                 .sweepDuration(1_200_000L)
                 .handlerTimeout(600_000L)
                 .shovelConcurrency(name.equals(SERVED_HERE) ? 4 : -1)
@@ -245,6 +249,11 @@ public final class ConsoleDemoApplication extends Application<ConsoleDemoConfigu
             simulated.put(name, queue);
             local.put(name, queue.mock());
         }
+    }
+
+    /** A third of the queues, including the one served here, are persistent with an attempt limit. */
+    private static boolean persistent(final String name) {
+        return name.equals(SERVED_HERE) || Math.floorMod(name.hashCode(), 3) == 0;
     }
 
     /**
@@ -402,16 +411,33 @@ public final class ConsoleDemoApplication extends Application<ConsoleDemoConfigu
             return result;
         }
 
+        private List<Envelope<String>> deadMessages() {
+            final long now = System.currentTimeMillis();
+            return List.of(
+                    Envelope.<String>builder().id("0190f2c1-7a3e-7c2a-9b1e-4f6d2a1c0001").attempt(5)
+                            .publishedAt(now - 3_600_000L).sidelinedAt(now - 600_000L)
+                            .lastError("exception: java.net.SocketTimeoutException: Read timed out")
+                            .payload("{\"orderId\":\"ORD-1042\",\"amount\":249.99}").build(),
+                    Envelope.<String>builder().id("ORD-2077").attempt(5)
+                            .publishedAt(now - 7_200_000L).sidelinedAt(now - 1_200_000L).lastError("rejected")
+                            .payload("{\"orderId\":\"ORD-2077\",\"amount\":12.00}").build());
+        }
+
         IQueue<?> mock() {
             final MagazineQueue<String> queue = org.mockito.Mockito.mock(MagazineQueue.class);
             when(queue.getShardDepths()).thenAnswer(invocation -> shardDepths());
             when(queue.getMetaData()).thenAnswer(invocation -> QueueMetaData.builder()
                     .published(published.get()).consumed(consumed.get())
-                    .sidelined(sidelined.get()).shovelled(shovelled.get()).build());
+                    .sidelined(sidelined.get()).shovelled(shovelled.get())
+                    .dead(persistent(name) ? 2 : 0)
+                    .build());
             when(queue.getNoOfConsumers()).thenAnswer(invocation -> consumers.get());
             when(queue.getNoOfShovelConsumers()).thenReturn(drifting ? 1 : 0);
             when(queue.getShovelConfig()).thenReturn(drifting
                     ? ShovelConfig.builder().concurrency(4).timeIntervalInSecs(600).build() : null);
+            final List<Envelope<String>> dead = persistent(name) ? deadMessages() : List.of();
+            when(queue.getDeadMessageCount()).thenReturn((long) dead.size());
+            when(queue.peekDeadMessages(org.mockito.ArgumentMatchers.anyInt())).thenReturn(dead);
             return queue;
         }
     }

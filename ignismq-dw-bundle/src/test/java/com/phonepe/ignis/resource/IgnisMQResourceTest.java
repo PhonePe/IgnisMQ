@@ -71,6 +71,7 @@ class IgnisMQResourceTest {
     private final ResourceExtension readOnly = resources();
     private final ResourceExtension asOperator = resources(IgnisMQResource.OPERATE_ROLE);
     private final ResourceExtension asDeactivator = resources(IgnisMQResource.DEACTIVATE_ROLE);
+    private final ResourceExtension asMessageReader = resources(IgnisMQResource.READ_MESSAGES_ROLE);
     private final ResourceExtension asRolelessButAuthenticated = resources(new String[0], true);
 
     private ResourceExtension resources(final String... roles) {
@@ -333,7 +334,7 @@ class IgnisMQResourceTest {
         assertEquals(403, readOnly.target("/ignismq/v1/queues/" + ORDERS + "/deactivate")
                 .queryParam("confirm", ORDERS).request().post(null).getStatus());
 
-        verify(queue, never()).shovel(anyInt());
+        verify(queue, never()).shovelSidelinedMessages(anyInt());
         verify(manager, never()).sweepQueue(anyString());
         verify(manager, never()).increaseConsumers(anyString(), anyInt());
         verify(manager, never()).deactivateQueue(anyString());
@@ -353,7 +354,7 @@ class IgnisMQResourceTest {
         final ActionResult result = asOperator.target("/ignismq/v1/queues/" + ORDERS + "/shovel")
                 .queryParam("concurrency", 3).request().post(null, ActionResult.class);
 
-        verify(queue, times(1)).shovel(3);
+        verify(queue, times(1)).shovelSidelinedMessages(3);
         verify(manager, never()).scheduleShoveling(anyString(), any());
         assertEquals("instance", result.scope());
     }
@@ -370,7 +371,7 @@ class IgnisMQResourceTest {
 
         verify(manager, times(1)).scheduleShoveling(ORDERS, ShovelConfig.builder()
                 .concurrency(2).timeIntervalInSecs(900).build());
-        verify(queue, never()).shovel(anyInt());
+        verify(queue, never()).shovelSidelinedMessages(anyInt());
         assertEquals("cluster", result.scope());
     }
 
@@ -429,6 +430,33 @@ class IgnisMQResourceTest {
                         .queryParam("confirm", ELSEWHERE).request().post(null).getStatus());
 
         verify(manager, never()).deactivateQueue(anyString());
+    }
+
+    /** Payloads may hold personal data: neither operating nor an open read view may expose them. */
+    @Test
+    void deadMessagesAreReadableOnlyWithTheirOwnRole() throws Exception {
+        when(queue.getDeadMessageCount()).thenReturn(3L);
+        doReturn(List.of()).when(queue).peekDeadMessages(100);
+
+        assertEquals(403, readOnly.target("/ignismq/v1/queues/" + ORDERS + "/dead").request().get().getStatus());
+        assertEquals(403, asOperator.target("/ignismq/v1/queues/" + ORDERS + "/dead").request().get().getStatus());
+        assertEquals(3L, asMessageReader.target("/ignismq/v1/queues/" + ORDERS + "/dead").queryParam("limit", 5000)
+                .request().get(DeadMessages.class).count());
+        verify(queue).peekDeadMessages(100);
+    }
+
+    @Test
+    void deadMessagesCanBeReplayedAndPurgedByAnOperator() {
+        when(queue.replayDeadMessages(5)).thenReturn(3);
+        when(queue.purgeDeadMessages()).thenReturn(2);
+
+        assertTrue(asOperator.target("/ignismq/v1/queues/" + ORDERS + "/dead/replay").queryParam("count", 5)
+                .request().post(null, ActionResult.class).detail().contains("3"));
+        assertEquals(Response.Status.BAD_REQUEST.getStatusCode(),
+                asOperator.target("/ignismq/v1/queues/" + ORDERS + "/dead/purge").request().post(null).getStatus());
+        assertTrue(asOperator.target("/ignismq/v1/queues/" + ORDERS + "/dead/purge").queryParam("confirm", ORDERS)
+                .request().post(null, ActionResult.class).detail().contains("2"));
+        verify(queue, times(1)).purgeDeadMessages();
     }
 
     @Test

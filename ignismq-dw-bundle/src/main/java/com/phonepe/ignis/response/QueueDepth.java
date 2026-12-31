@@ -15,12 +15,17 @@
  */
 
 package com.phonepe.ignis.response;
+
+import com.phonepe.ignis.common.QueueLag;
+
 /**
- * Totals across every shard of a queue, main and sideline.
+ * Totals across every shard of a queue, main, sideline and dead; {@code lag} as in {@link QueueLag}.
  */
 public record QueueDepth(long published,
                          long consumed,
                          long unconsumed,
                          long sidelined,
-                         long shovelled) {
+                         long shovelled,
+                         long dead,
+                         QueueLag lag) {
 }

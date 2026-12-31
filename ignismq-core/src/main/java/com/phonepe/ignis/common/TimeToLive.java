@@ -23,7 +23,6 @@ import com.phonepe.ignis.utils.Constants;
 import lombok.Builder;
 import lombok.Getter;
 
-import javax.validation.constraints.Min;
 import javax.validation.constraints.NotNull;
 import javax.validation.constraints.AssertTrue;
 
@@ -32,9 +31,11 @@ import javax.validation.constraints.AssertTrue;
  */
 @Getter
 public class TimeToLive {
+    /** Duration meaning "never expire"; allowed only for a persistent queue's message expiry. */
+    public static final int NEVER = -1;
+
     @NotNull
     private final TimeUnit timeUnit;
-    @Min(1)
     private final int duration;
 
     @Builder
@@ -45,13 +46,23 @@ public class TimeToLive {
         this.duration = duration;
     }
 
-    public int toSeconds() {
-        return timeUnit.toSeconds(duration);
+    public static TimeToLive never() {
+        return new TimeToLive(TimeUnit.DAY, NEVER);
     }
 
-    @AssertTrue(message = "Time duration is more than allowed")
+    @JsonIgnore
+    public boolean isNever() {
+        return duration == NEVER;
+    }
+
+    public int toSeconds() {
+        return isNever() ? Constants.NEVER_EXPIRE : timeUnit.toSeconds(duration);
+    }
+
+    @AssertTrue(message = "Time duration must be positive and within the allowed maximum, or -1 for never")
     @JsonIgnore
     public boolean isValid() {
-        return timeUnit.toSeconds(duration) <= Constants.MAX_DURATION_ALLOWED_IN_SECONDS;
+        return isNever()
+                || duration >= 1 && timeUnit.toSeconds(duration) <= Constants.MAX_DURATION_ALLOWED_IN_SECONDS;
     }
 }

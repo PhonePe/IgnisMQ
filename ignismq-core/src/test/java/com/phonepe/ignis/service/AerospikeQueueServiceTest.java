@@ -21,6 +21,7 @@ import com.aerospike.client.Key;
 import com.aerospike.client.IAerospikeClient;
 import com.aerospike.client.policy.QueryPolicy;
 import com.aerospike.client.query.Statement;
+import com.phonepe.ignis.common.QueueType;
 import com.phonepe.ignis.config.BatchingConfig;
 import com.phonepe.ignis.config.RegistryConfig;
 import com.phonepe.ignis.entity.QueueEntity;
@@ -215,6 +216,55 @@ class AerospikeQueueServiceTest extends AerospikeTestBase {
                 Bin.asNull("handlerTimeout"));
     }
 
+    @Test
+    void persistentQueueRecordNeverExpiresAndRoundTripsItsType() {
+        QueueEntity entity = buildEntity(true);
+        entity.setQueueType(QueueType.PERSISTENT);
+        entity.setQueueExpiry(Constants.NEVER_EXPIRE);
+        service.store("PERSISTENT_Q", entity, QueueType.PERSISTENT.registryTtl(Constants.NEVER_EXPIRE));
+        service.updateConcurrency("PERSISTENT_Q", 7);
+        service.updateState("PERSISTENT_Q", true);
+
+        final QueueEntity stored = service.get("PERSISTENT_Q").orElseThrow();
+        assertEquals(QueueType.PERSISTENT, stored.getQueueType());
+        assertEquals(Constants.NEVER_EXPIRE, stored.getQueueExpiry());
+        assertEquals(-1, aerospikeClient.get(null, registryKey("PERSISTENT_Q")).getTimeToLive(),
+                "the registry record of a persistent queue must never expire");
+    }
+
+    @Test
+    void ephemeralQueueRecordKeepsItsTtl() {
+        service.store("EPHEMERAL_Q", buildEntity(true), 1200);
+
+        assertEquals(QueueType.EPHEMERAL, service.get("EPHEMERAL_Q").orElseThrow().getQueueType());
+        final int ttl = aerospikeClient.get(null, registryKey("EPHEMERAL_Q")).getTimeToLive();
+        assertTrue(ttl > 0 && ttl <= 1200, "expected a finite TTL, got " + ttl);
+    }
+
+    @Test
+    void recordWithoutTypeBinReadsAsEphemeral() {
+        service.store("LEGACY_Q", buildEntity(true), 1200);
+        aerospikeClient.put(null, registryKey("LEGACY_Q"), Bin.asNull("queueType"));
+
+        assertEquals(QueueType.EPHEMERAL, service.get("LEGACY_Q").orElseThrow().type());
+    }
+
+    @Test
+    void maxAttemptsRoundTripsAndLegacyRecordsHaveNoDeadStore() {
+        final QueueEntity entity = buildEntity(true);
+        entity.setMaxAttempts(3);
+        service.store("LIMITED_Q", entity, 1200);
+        assertEquals(3, service.get("LIMITED_Q").orElseThrow().getMaxAttempts());
+
+        service.store("LEGACY_LIMIT_Q", buildEntity(true), 1200);
+        aerospikeClient.put(null, registryKey("LEGACY_LIMIT_Q"), Bin.asNull("maxAttempts"));
+        assertFalse(service.get("LEGACY_LIMIT_Q").orElseThrow().hasDeadMagazine());
+    }
+
+    private static Key registryKey(final String queue) {
+        return new Key(AEROSPIKE_NAMESPACE, String.format("%s_%s_ignis_queues", FARM_ID, CLIENT_ID), queue);
+    }
+
     private QueueEntity buildEntity(boolean active) {
         return QueueEntity.builder()
                 .active(active).shards(32).queueExpiry(600).messageExpiry(300)
@@ -364,6 +414,31 @@ class AerospikeQueueServiceTest extends AerospikeTestBase {
         service.store("Q1", buildEntity(true), 1200);
         service.getQueues(true).clear();
         assertTrue(service.getQueues(true).containsKey("Q1"));
+    }
+
+    @Test
+    void lagAndDeadRoundTripAndUnknownLagStaysUnknown() {
+        service.storeQueueStats(List.of(QueueStat.builder().name("Q1").published(10).consumed(4)
+                .dead(3).lag(120L).sidelinedLag(null).deadLag(60L).expiryHeadroom(3_480L).build()), 60);
+
+        final QueueStat stat = service.getQueueStats().get(0);
+        assertEquals(3, stat.getDead());
+        assertEquals(120L, stat.getLag());
+        assertNull(stat.getSidelinedLag());
+        assertEquals(60L, stat.getDeadLag());
+        assertEquals(3_480L, stat.getExpiryHeadroom());
+    }
+
+    @Test
+    void snapshotsWrittenBeforeLagExistedStillRead() {
+        aerospikeClient.put(null, new Key(AEROSPIKE_NAMESPACE, String.format("%s_%s_ignis_stats", FARM_ID, CLIENT_ID),
+                        "queue_depth_0"),
+                new Bin("stats", Map.of("OLD_Q", List.of(10L, 4L, 2L, 1L))), new Bin("chunks", 1));
+
+        final QueueStat stat = service.getQueueStats().get(0);
+        assertEquals(6, stat.getUnConsumed());
+        assertEquals(0, stat.getDead());
+        assertNull(stat.getLag());
     }
 
     @Test

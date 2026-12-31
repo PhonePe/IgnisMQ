@@ -17,6 +17,8 @@
 package com.phonepe.ignis.guage;
 
 import com.phonepe.ignis.IQueue;
+import com.phonepe.ignis.MagazineQueue;
+import com.phonepe.ignis.common.QueueLag;
 import com.phonepe.ignis.common.QueueMetaData;
 import com.phonepe.ignis.metric.QueueStat;
 import lombok.extern.slf4j.Slf4j;
@@ -24,6 +26,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Supplier;
 
 /**
@@ -66,8 +69,15 @@ public class QueueStatGuage implements Supplier<List<QueueStat>> {
     }
 
     private static QueueStat toStat(final String name, final IQueue<?> queue) {
-        final QueueMetaData metaData = queue.getMetaData();
+        final QueueMetaData metaData = queue instanceof MagazineQueue<?> magazineQueue
+                ? magazineQueue.getMetaDataWithLag() : queue.getMetaData();
+        final QueueLag lag = Objects.requireNonNullElse(metaData.getLag(), new QueueLag(null, null, null, null));
         return QueueStat.builder()
+                .dead(metaData.getDead())
+                .lag(lag.pending())
+                .sidelinedLag(lag.sidelined())
+                .deadLag(lag.dead())
+                .expiryHeadroom(lag.expiryHeadroom())
                 .name(name)
                 .active(true)
                 .published(metaData.getPublished())

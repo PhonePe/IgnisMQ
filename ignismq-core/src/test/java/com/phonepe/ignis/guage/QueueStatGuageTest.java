@@ -143,7 +143,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
         ignisMQManager.initialiseMessageHandlers(messageHandlerMap);
         ignisMQManager.createQueue(RequestFactory.createQueueRequest(name, "handler"));
         final MagazineQueue<?> broken = spy((MagazineQueue<?>) ignisMQManager.getQueue(name));
-        doThrow(new IllegalStateException("aerospike blip")).when(broken).getMetaData();
+        doThrow(new IllegalStateException("aerospike blip")).when(broken).getMetaDataWithLag();
         return broken;
     }
 
@@ -161,7 +161,7 @@ class QueueStatGuageTest extends AerospikeTestBase {
     }
 
     @Test
-    void testRefreshIssuesTwoMetadataBatchReadsPerQueue() throws Exception {
+    void testRefreshIssuesOneMetadataBatchReadPerStore() throws Exception {
         Map<String, Map.Entry<Class, MessageHandler>> messageHandlerMap = new HashMap<>();
         messageHandlerMap.put("handler", new AbstractMap.SimpleEntry<>(String.class, new TestMessageHandler()));
         ignisMQManager.initialiseMessageHandlers(messageHandlerMap);
@@ -176,7 +176,8 @@ class QueueStatGuageTest extends AerospikeTestBase {
 
         final double before = metadataBatchReads();
         assertEquals(1, guage.get().size());
-        assertEquals(2.0, metadataBatchReads() - before, 0.0);
+        // main, sideline and dead stores; lag reuses these reads.
+        assertEquals(3.0, metadataBatchReads() - before, 0.0);
     }
 
     @Test

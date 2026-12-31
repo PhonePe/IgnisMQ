@@ -14,7 +14,7 @@ Complete error code reference for IgnisMQ.
 | `AEROSPIKE_ERROR` | Aerospike failure | `AerospikeQueueService` | Network/timeout/namespace | Check connectivity, retries |
 | `INVALID_REQUEST` | Validation failed | `createQueue()` | `queueExpiry < messageExpiry`, or a TTL over the allowed maximum. **Bean-validation annotations such as `@NotBlank` are not run by `createQueue`** | Fix request |
 | `MAX_ALLOWED_CONSUMERS_EXCEEDED` | Consumer or shovel cap | `createConsumers`/`increaseConsumers`/`createShovel` | Total would exceed 100 | Reduce concurrency |
-| `INVALID_SHOVEL_TIME_INTERVAL` | Bad interval | `scheduleShoveling()`/`createQueue()` | >86400, or negative. `shovel(int)` passes a fixed `0` and cannot raise it | Use 0..86400 |
+| `INVALID_SHOVEL_TIME_INTERVAL` | Bad interval | `scheduleShoveling()`/`createQueue()` | >86400, or negative. `shovelSidelinedMessages(int)` passes a fixed `0` and cannot raise it | Use 0..86400 |
 | `INVALID_MESSAGE_HANDLER` | Handler not found | `createQueue`/`refreshQueues` | `messageHandlerType` not registered | Register via `initialiseMessageHandlers()` |
 | `INTERNAL_ERROR` | Unexpected error | Various | Bug | Check logs |
 

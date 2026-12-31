@@ -16,6 +16,8 @@
 
 package com.phonepe.ignis.sweep;
 
+import com.phonepe.ignis.storage.EnvelopeAttributes;
+import com.phonepe.ignis.common.Envelope;
 import com.phonepe.ignis.client.StorageClient;
 import com.phonepe.ignis.common.MagazineRegistry;
 import com.phonepe.ignis.config.MagazineConfig;
@@ -29,6 +31,7 @@ import com.phonepe.ignis.utils.Utils;
 import com.phonepe.magazine.Magazine;
 import com.phonepe.magazine.entity.MagazineData;
 import com.phonepe.magazine.entity.MagazineScope;
+import com.phonepe.magazine.entity.MagazineSettings;
 import com.phonepe.magazine.exception.ErrorCode;
 import com.phonepe.magazine.exception.MagazineException;
 import com.phonepe.magazine.impl.aerospike.AerospikeStorage;
@@ -81,9 +84,11 @@ class QueueSweeperTest extends AerospikeTestBase {
                         .shards(1)
                         .recordTtl(300)
                         .metaDataTtl(600)
-                        .fireHistoryEnabled(true)
-                        .fireHistoryWindowSeconds(1)
-                        .fireHistoryEntries(Constants.FIRE_HISTORY_ENTRIES)
+                        .settings(MagazineSettings.builder()
+                                .fireHistoryEnabled(true)
+                                .fireHistoryWindowSeconds(1)
+                                .fireHistoryEntries(Constants.FIRE_HISTORY_ENTRIES)
+                                .build())
                         .build())
                 .aerospikeClient(aerospikeClient)
                 .enableDeDupe(false)
@@ -119,6 +124,26 @@ class QueueSweeperTest extends AerospikeTestBase {
         assertEquals("undelivered-2", magazine.fire().getData());
     }
 
+    @Test
+    void reHomedMessageCountsTheAbandonedDeliveryAsAnAttempt() {
+        final String queue = "SWEEP_ABANDONED";
+        final QueueEntity entity = store(queue, 0L);
+        final Magazine<String> magazine = magazine(queue);
+        final Magazine<String> sideline = magazine(Utils.getSidelineQueueName(queue));
+
+        magazine.load("abandoned", EnvelopeAttributes.forPublish("order-1", null));
+        magazine.load("keeps the shard active");
+        magazine.fire();
+
+        sweepTwice(queue, entity, magazine, sideline);
+
+        final MagazineData<String> reHomed = sideline.fire();
+        final Envelope<String> envelope = EnvelopeAttributes.toEnvelope(reHomed.getAttributes(), reHomed.getData());
+        assertEquals("order-1", envelope.getId());
+        assertEquals(1, envelope.getAttempt());
+        assertEquals(EnvelopeAttributes.ABANDONED, envelope.getLastError());
+    }
+
     /**
      * A message claimed moments ago is in flight, not abandoned. No checkpoint reaches back a whole
      * sweep duration yet, and an absent watermark must mean "sweep nothing", never "sweep everything".
@@ -150,14 +175,14 @@ class QueueSweeperTest extends AerospikeTestBase {
         final QueueEntity entity = store(queue, 0L);
         final Magazine<String> magazine = magazine(queue);
         final Magazine<String> sideline = spy(magazine(Utils.getSidelineQueueName(queue)));
-        doReturn(false).when(sideline).load(any());
+        doReturn(false).when(sideline).load(any(), any());
 
         magazine.load("stale");
         final MagazineData<String> stale = magazine.fire();
 
         sweepTwice(queue, entity, magazine, sideline);
 
-        verify(sideline, atLeastOnce()).load("stale");
+        verify(sideline, atLeastOnce()).load(eq("stale"), any());
         assertTrue(exists(magazine, stale), "message must not be deleted when the sideline would not take it");
     }
 
@@ -171,7 +196,7 @@ class QueueSweeperTest extends AerospikeTestBase {
         final QueueEntity entity = store(queue, 0L);
         final Magazine<String> magazine = magazine(queue);
         final Magazine<String> refusing = spy(magazine(Utils.getSidelineQueueName(queue)));
-        doReturn(false).when(refusing).load(any());
+        doReturn(false).when(refusing).load(any(), any());
 
         magazine.load("stale-1");
         magazine.load("stale-2");
@@ -182,7 +207,7 @@ class QueueSweeperTest extends AerospikeTestBase {
 
         // The sideline now accepts messages again; the same pass must still find both of them.
         final Magazine<String> sideline = magazine(Utils.getSidelineQueueName(queue));
-        sweeper.sweep(queue, reload(queue), magazine, sideline);
+        sweeper.sweep(queue, reload(queue), magazine, sideline, null);
 
         assertEquals("stale-1", sideline.fire().getData());
         assertEquals("stale-2", sideline.fire().getData());
@@ -226,7 +251,7 @@ class QueueSweeperTest extends AerospikeTestBase {
         magazine.fire();
 
         sweepTwice(queue, entity, magazine, sideline);
-        sweeper.sweep(queue, reload(queue), magazine, sideline);
+        sweeper.sweep(queue, reload(queue), magazine, sideline, null);
 
         assertEquals("once", sideline.fire().getData());
         assertNothingToFire(sideline);
@@ -295,7 +320,7 @@ class QueueSweeperTest extends AerospikeTestBase {
         final Magazine<String> main = spy(magazine(queue));
         final Magazine<String> sideline = spy(magazine(Utils.getSidelineQueueName(queue)));
         final QueueSweeper reusing = new QueueSweeper(service, new SweepTarget(CLIENT_ID, FARM_ID, baseStorage, storageClient), new IgnisMetrics(new SimpleMeterRegistry()),
-                name -> new MagazineRegistry.QueueMagazines(main, sideline), MagazineConfig.builder().build());
+                name -> new MagazineRegistry.QueueMagazines(main, sideline, null), MagazineConfig.builder().build());
 
         main.load("orphan");
         main.fire();
@@ -388,7 +413,7 @@ class QueueSweeperTest extends AerospikeTestBase {
                 .thenThrow(new MagazineException(ErrorCode.INVALID_REQUEST, "history evicted", null));
         final Magazine<String> sideline = spy(magazine(Utils.getSidelineQueueName(queue)));
 
-        sweeper.sweep(queue, entity, failing, sideline);
+        sweeper.sweep(queue, entity, failing, sideline, null);
 
         verify(sideline).firePointerBefore(any());
     }
@@ -426,13 +451,13 @@ class QueueSweeperTest extends AerospikeTestBase {
         final SimpleMeterRegistry off = new SimpleMeterRegistry();
         new QueueSweeper(service, new SweepTarget(CLIENT_ID, FARM_ID, baseStorage, storageClient),
                 new IgnisMetrics(off, false), null, MagazineConfig.builder().build())
-                .sweep(queue, entity, magazine(queue), magazine(Utils.getSidelineQueueName(queue)));
+                .sweep(queue, entity, magazine(queue), magazine(Utils.getSidelineQueueName(queue)), null);
         assertNull(off.find(IgnisMetrics.SWEEP).timer());
 
         final SimpleMeterRegistry on = new SimpleMeterRegistry();
         new QueueSweeper(service, new SweepTarget(CLIENT_ID, FARM_ID, baseStorage, storageClient),
                 new IgnisMetrics(on, true), null, MagazineConfig.builder().build())
-                .sweep(queue, entity, magazine(queue), magazine(Utils.getSidelineQueueName(queue)));
+                .sweep(queue, entity, magazine(queue), magazine(Utils.getSidelineQueueName(queue)), null);
         assertNotNull(on.find(IgnisMetrics.SWEEP).timer());
     }
 
@@ -466,9 +491,9 @@ class QueueSweeperTest extends AerospikeTestBase {
     private void sweepTwice(final String queue, final QueueEntity entity,
                             final Magazine<String> magazine, final Magazine<String> sideline) {
         awaitWindowRollover();
-        sweeper.sweep(queue, entity, magazine, sideline);
+        sweeper.sweep(queue, entity, magazine, sideline, null);
         awaitWindowRollover();
-        sweeper.sweep(queue, reload(queue), magazine, sideline);
+        sweeper.sweep(queue, reload(queue), magazine, sideline, null);
     }
 
     /**

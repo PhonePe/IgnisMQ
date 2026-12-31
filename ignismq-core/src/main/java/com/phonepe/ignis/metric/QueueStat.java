@@ -36,4 +36,10 @@ public class QueueStat {
     private long unConsumed;
     private long sidelined;
     private long shovelled;
+    private long dead;
+    /** Seconds; null when unknown. See {@link com.phonepe.ignis.common.QueueLag}. */
+    private Long lag;
+    private Long sidelinedLag;
+    private Long deadLag;
+    private Long expiryHeadroom;
 }

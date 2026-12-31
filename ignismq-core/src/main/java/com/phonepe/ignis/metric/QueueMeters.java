@@ -48,10 +48,13 @@ public final class QueueMeters {
     private static final String PUBLISH_FAILURE = "publish.failure";
     private static final String SIDELINED_MESSAGES = "messages.sidelined";
     private static final String IGNORED_MESSAGES = "messages.ignored";
+    private static final String REQUEUED_MESSAGES = "messages.requeued";
+    private static final String DEAD_MESSAGES = "messages.dead";
     private static final String BUDGET_EXHAUSTED = "budget.exhausted";
     private static final String POLL_BUSY = "poll.busy";
     private static final String HANDLER_TIMEOUTS = "handler.timeouts";
     private static final String SHOVEL_MOVED = "shovel.moved";
+    private static final String SHOVEL_FAILED = "shovel.failed";
     private static final String HANDLER_BATCH_SIZE = "handler.batch.size";
 
     /** Swapped for a discarding registry on {@link #close}, so late recordings register nothing. */
@@ -127,6 +130,14 @@ public final class QueueMeters {
         counter(IGNORED_MESSAGES, IgnisMetrics.MESSAGES, IgnisMetrics.TAG_OUTCOME, IgnisMetrics.IGNORED).increment();
     }
 
+    public void dead() {
+        counter(DEAD_MESSAGES, IgnisMetrics.MESSAGES, IgnisMetrics.TAG_OUTCOME, IgnisMetrics.DEAD).increment();
+    }
+
+    public void requeued() {
+        counter(REQUEUED_MESSAGES, IgnisMetrics.MESSAGES, IgnisMetrics.TAG_OUTCOME, IgnisMetrics.REQUEUED).increment();
+    }
+
     public void sidelined(final String reason) {
         sidelineReason(reason).increment();
         counter(SIDELINED_MESSAGES, IgnisMetrics.MESSAGES, IgnisMetrics.TAG_OUTCOME, IgnisMetrics.SIDELINED)
@@ -156,6 +167,10 @@ public final class QueueMeters {
 
     public void recordHandler(final long nanos, final String outcome) {
         resolve(handlerOutcomes, outcome, newHandlerOutcome, Timer.class).record(nanos, TimeUnit.NANOSECONDS);
+    }
+
+    public void shovelFailed() {
+        counter(SHOVEL_FAILED, IgnisMetrics.SHOVEL_FAILED, null, null).increment();
     }
 
     public void shovelMoved() {
